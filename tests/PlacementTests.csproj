@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="../src/Visuals/PortraitAutoPlacement.cs" />
+    <Compile Include="../src/Profiles/PortraitProfile.cs" />
+    <Compile Include="AutoPlacementTests.cs" />
+    <Compile Include="Shims/PlacementShims.cs" />
+  </ItemGroup>
+</Project>

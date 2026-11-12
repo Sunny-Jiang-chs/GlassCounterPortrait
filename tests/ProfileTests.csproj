@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><NeedsGameJson>true</NeedsGameJson></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../src/Profiles/*.cs" />
+    <Compile Include="../src/Infrastructure/ProfilePersistence.cs" />
+    <Compile Include="ProfileTests.cs" />
+  </ItemGroup>
+</Project>

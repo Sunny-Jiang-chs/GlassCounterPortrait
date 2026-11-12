@@ -1,0 +1,36 @@
+# Local work, build outputs and credentials
+/tmp/
+/hot/
+/dist/
+**/bin/
+**/obj/
+/.vs/
+/.idea/
+/.vscode/
+*.user
+*.suo
+*.local.json
+/local.settings.json
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+*.dll
+*.exe
+*.pdb
+*.zip
+*.log
+Thumbs.db
+.DS_Store
+
+# Local framework workflow and publishing history (not standalone tools)
+/AGENTS.md
+/STATUS.md
+/release.profile.json
+/workshop.profile.json
+/workshop/
+/scripts/PackageRelease.ps1
+/scripts/PrepareWorkshop.ps1
+/scripts/ReleaseFiles.ps1

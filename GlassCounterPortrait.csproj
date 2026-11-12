@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>GlassCounterPortrait</AssemblyName>
+    <RootNamespace>GlassCounterPortrait</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+    <BaseIntermediateOutputPath>tmp/obj/</BaseIntermediateOutputPath>
+    <OutputPath>tmp/build/msbuild/</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="src/**/*.cs" />
+    <Reference Include="$(GameDir)/Probably Stolen_Data/Managed/*.dll">
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="RequireGameDirectory" BeforeTargets="ResolveReferences">
+    <Error Condition="!Exists('$(GameDir)/Probably Stolen_Data/Managed/Assembly-CSharp.dll')" Text="Pass -p:GameDir=the installed Probably Stolen folder. For an offline build use build.ps1." />
+  </Target>
+</Project>

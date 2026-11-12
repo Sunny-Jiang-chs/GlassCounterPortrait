@@ -1,0 +1,13 @@
+<Project>
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <NuGetAudit>false</NuGetAudit>
+    <TestOutputRoot>$(MSBuildThisFileDirectory)../tmp/tests/$(MSBuildProjectName)/</TestOutputRoot>
+    <BaseIntermediateOutputPath>$(TestOutputRoot)obj/</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(TestOutputRoot)bin/</BaseOutputPath>
+  </PropertyGroup>
+</Project>

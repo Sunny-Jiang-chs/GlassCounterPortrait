@@ -1,0 +1,10 @@
+<Project>
+  <ItemGroup Condition="'$(NeedsGameJson)' == 'true'">
+    <Reference Include="Newtonsoft.Json">
+      <HintPath>$(GameDir)/Probably Stolen_Data/Managed/Newtonsoft.Json.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+  <Target Name="RequireGameJson" BeforeTargets="ResolveReferences" Condition="'$(NeedsGameJson)' == 'true'">
+    <Error Condition="!Exists('$(GameDir)/Probably Stolen_Data/Managed/Newtonsoft.Json.dll')" Text="Pass -p:GameDir=the installed Probably Stolen directory, or use scripts/Test.ps1 with local.settings.json. Game libraries are referenced locally and are not distributed." />
+  </Target>
+</Project>

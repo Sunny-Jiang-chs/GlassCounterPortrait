@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><DefineConstants>$(DefineConstants);REAL_VIEW_BOUNDS</DefineConstants></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../src/Visuals/PortraitViewBounds.cs" />
+    <Compile Include="ViewTests.cs" />
+    <Compile Include="Shims/PlacementShims.cs" />
+  </ItemGroup>
+</Project>

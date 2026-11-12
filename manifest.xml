@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Manifest>
+  <ID>glass_counter_portrait</ID>
+  <Name>玻璃柜台</Name>
+  <Author>SunnyJ</Author>
+  <ModVersion>0.1.5</ModVersion>
+  <Description>客人小柜台玻璃化，补上与走廊衔接的地面；未调整的立绘自动放大至140%并下移衔接柜台。顾客视窗内可滚轮缩放、左键拖动，按图记忆，退出后继续生效。玩家大柜台保持原样，不附带人物立绘。</Description>
+  <GameVersions><Version>0.46D</Version></GameVersions>
+  <Prerequisites />
+  <Assemblies><Assembly>GlassCounterPortrait.dll</Assembly></Assemblies>
+  <Capabilities />
+</Manifest>

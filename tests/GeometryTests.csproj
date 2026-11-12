@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="../src/Visuals/StoreArtGeometry.cs" />
+    <Compile Include="StoreArtGeometryTests.cs" />
+    <Compile Include="Shims/GeometryShims.cs" />
+  </ItemGroup>
+</Project>

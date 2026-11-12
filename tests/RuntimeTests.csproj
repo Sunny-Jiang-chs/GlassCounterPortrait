@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><NeedsGameJson>true</NeedsGameJson></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../src/PortraitRuntime.cs" />
+    <Compile Include="../src/Profiles/*.cs" />
+    <Compile Include="RuntimeTests.cs" />
+    <Compile Include="Shims/RuntimeShims.cs" />
+  </ItemGroup>
+</Project>
