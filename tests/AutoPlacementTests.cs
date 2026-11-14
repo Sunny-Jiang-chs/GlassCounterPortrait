@@ -13,6 +13,8 @@ internal static class AutoPlacementTests
         {
             TestPlans();
             TestProvider();
+            TestConfiguredScale();
+            TestExtensionPlacement();
             Console.WriteLine("PASS: " + assertions + " automatic-placement assertions (actual placement source; controlled Unity/Game boundaries).");
             return 0;
         }
@@ -24,11 +26,42 @@ internal static class AutoPlacementTests
         return new Bounds(new Vector3(.2f, (low + high) * .5f, 0f), new Vector3(2f, high - low, 0f));
     }
 
+    private static Bounds Box(float width, float low, float high)
+    {
+        return new Bounds(new Vector3(.2f, (low + high) * .5f, 0f), new Vector3(width, high - low, 0f));
+    }
+
     private static void TestPlans()
     {
         Bounds canvas = Box(-2f, 2f);
         Bounds halfBody = Box(-.1f, 1.2f); // Most of the canvas below it is transparent.
         PortraitProfile p;
+        Check(!PortraitAutoPlacement.IsLongPortrait(canvas, halfBody) &&
+            PortraitAutoPlacement.IsLongPortrait(canvas, Box(2f, -1f, 1f)),
+            "visible silhouette length separates short and long portraits");
+        Bounds artCanvas = Box(1152f, 0f, 844f);
+        Bounds originalNarrow = Box(404f, 188f, 844f);
+        Check(!PortraitAutoPlacement.IsLongPortrait(artCanvas, originalNarrow),
+            "measured narrow upper_b half-body is not mistaken for a long portrait");
+        Check(!PortraitAutoPlacement.IsLongPortrait(Box(1152f, 0f, 1728f), originalNarrow),
+            "adding transparent rows does not turn a half-body picture into a long portrait");
+        Check(PortraitAutoPlacement.IsLongPortrait(Box(1152f, 0f, 1216f), Box(658f, 188f, 1216f)) &&
+            PortraitAutoPlacement.IsLongPortrait(Box(1152f, 0f, 1728f), Box(654f, 188f, 1680f)),
+            "measured thigh extension and full-body assets are both long portraits");
+        Check(PortraitAutoPlacement.TryPlan(artCanvas, originalNarrow, false, 0f, .001f,
+            -.03f, 2.64f, 1.4f, out p), "narrow half-body still uses the crop-hiding policy");
+        Range(artCanvas, originalNarrow, false, 0f, .001f, p, out float narrowBottom, out float narrowTop);
+        Check(Near(narrowBottom, -.03f) && narrowTop <= 2.64001f,
+            "narrow half-body cut edge cannot float above the counter");
+        Bounds nativeCanvas = new Bounds(new Vector3(0f, 0f, 0f), new Vector3(2.88f, 2.11f, 0f));
+        Bounds nativeWanted = new Bounds(new Vector3(0f, -.295f, 0f), new Vector3(1.28f, 1.52f, 0f));
+        Check(!PortraitAutoPlacement.IsLongPortrait(nativeCanvas, nativeWanted),
+            "native wanted5 half-body is short despite a tall narrow silhouette");
+        Check(PortraitAutoPlacement.TryPlan(nativeCanvas, nativeWanted, false, 1.582904f, 1f,
+            -.03f, 2.64f, 1.4f, out p), "native half-body has a safe 140 percent plan");
+        Range(nativeCanvas, nativeWanted, false, 1.582904f, 1f, p, out narrowBottom, out narrowTop);
+        Check(Near(narrowBottom, -.03f) && narrowTop <= 2.64001f,
+            "native wanted5 cut edge remains hidden below the actual Desk y269 boundary");
         Check(PortraitAutoPlacement.TryPlan(canvas, halfBody, false, .6f, 1f, -.03f, 2.64f, 1.4f, out p)
             && Near(PortraitAutoPlacement.DefaultScale, 1.4f),
             "half-body portrait with transparent bottom can be planned");
@@ -47,6 +80,14 @@ internal static class AutoPlacementTests
         Check(PortraitAutoPlacement.TryPlan(Box(-4f, 3f), fullBody, false, 0f, 1f, -.03f, 2.64f, 1.4f, out p),
             "already grounded full-body portrait can be placed");
         Check(Near(p.OffsetY, 0f) && Near(p.Scale, 1.4f), "an already low full-body picture is never pulled upward to the desk");
+
+        Bounds longAboveCounter = Box(2f, -.5f, 2.5f);
+        Check(PortraitAutoPlacement.TryPlan(Box(-2f, 3f), longAboveCounter, false,
+            0f, 1f, -.03f, 2.64f, 1.4f, out p),
+            "long portrait remains anchored to the outside counter scene");
+        Range(Box(-2f, 3f), longAboveCounter, false, 0f, 1f, p, out bottom, out top);
+        Check(top <= 2.64001f && bottom < -.03f,
+            "long portrait protects the head without pulling its legs up to the counter edge");
 
         Bounds pivotCanvas = Box(-1f, 5f);
         Bounds pivotVisible = Box(1f, 3f);
@@ -165,6 +206,29 @@ internal static class AutoPlacementTests
             "destroyed desk reference is reacquired and replacement keeps the same placement");
     }
 
+    private static void TestConfiguredScale()
+    {
+        var f = new Fixture();
+        PortraitProfile profile;
+        Check(f.Placer.TryCreate(f.Source, 1.25f, out profile), "provider accepts a configured 125 percent target for a half-body image");
+        Range(f.Source.sprite.bounds, f.Content.Visible, false, .6f, 1f, profile, out float bottom, out float top);
+        Check(Near(profile.Scale, 1.25f) && Near(bottom, -.03f) && top <= 2.64001f && profile.OffsetY <= 0f,
+            "125 percent half-body fitting retains the requested scale and hides its cut edge below the native desk");
+
+        f = new Fixture();
+        f.Source.sprite.bounds = Box(-4f, 3f);
+        f.Content.Visible = Box(-3f, 1.5f);
+        Check(f.Placer.TryCreate(f.Source, 1.25f, out profile), "provider accepts a configured 125 percent target for a grounded full-body image");
+        Range(f.Source.sprite.bounds, f.Content.Visible, false, .6f, 1f, profile, out bottom, out top);
+        Check(Near(profile.Scale, 1.25f) && Near(profile.OffsetY, 0f) && bottom <= -.03f && top <= 2.64001f,
+            "125 percent grounded full-body image keeps its native resting position and safe headroom");
+        f.Content.Visible = Box(-3f, 3f);
+        Check(f.Placer.TryCreate(f.Source, 1.25f, out profile), "125 percent full-body image exceeding the opening can still be planned");
+        Range(f.Source.sprite.bounds, f.Content.Visible, false, .6f, 1f, profile, out bottom, out top);
+        Check(Near(profile.Scale, 1.25f) && profile.OffsetY < 0f && Near(top, 2.64f) && bottom <= -.03f,
+            "125 percent tall image moves downward to protect its head without changing the target scale");
+    }
+
     private static void Range(Bounds canvas, Bounds visible, bool flipY, float rest, float units,
         PortraitProfile profile, out float bottom, out float top)
     {
@@ -173,6 +237,37 @@ internal static class AutoPlacementTests
         float a = rest + (first * profile.Scale + profile.OffsetY * canvas.size.y) * units;
         float b = rest + (second * profile.Scale + profile.OffsetY * canvas.size.y) * units;
         bottom = Math.Min(a, b); top = Math.Max(a, b);
+    }
+
+    private static void TestExtensionPlacement()
+    {
+        var f = new Fixture();
+        var extended = new Sprite { name="extended", bounds=Box(-4f,2f) };
+        var request = new PortraitPresentation(extended,"long-art",new Rect(-1.56f,-.54f,3.15f,3.24f));
+        PortraitProfile p;
+        Check(f.Placer.TryCreate(f.Source,1.4f,request.Sprite,out p),"extension image uses the native stable portrait path");
+        Check(f.Content.LastSprite==extended,"extension measures the actual presented sprite instead of the native cropped image");
+        Range(extended.bounds,f.Content.Visible,false,.6f,1f,p,out float bottom,out float top);
+        Check(Near(bottom,-.03f),"extension window cutoff does not move the portrait below the outside counter edge");
+        Check(top<=2.64001f && Near(p.Scale,1.4f),"extension keeps 140 percent and native head-room constraint");
+        Check(f.Placer.TryCreate(f.Source,1f,request.Sprite,out p),"original-size action can use the same extension image");
+        Range(extended.bounds,f.Content.Visible,false,.6f,1f,p,out bottom,out top);
+        Check(Near(bottom,-.03f) && Near(p.Scale,1f),"100 percent extension action still aligns with the outside counter");
+        f.Desk.sprite.GeometryValid=false;
+        Check(!f.Placer.TryCreate(f.Source,1.4f,request.Sprite,out p),"extension cannot bypass the outside counter geometry check");
+        Check(!f.Placer.TryCreate(f.Source,1.4f,out p),"base-only placement still rejects an unverified desk skin");
+        f.Desk.sortingOrder=42;
+        f.Desk.sprite=null;
+        f.Desk.enabled=false;
+        f.Opening.Available=false;
+        Check(!f.Placer.TryCreate(f.Source,1.4f,request.Sprite,out p),"extension cannot replace the outside wall observer bounds");
+        f.Path.relative=true;
+        Check(!f.Placer.TryCreate(f.Source,1.4f,request.Sprite,out p),"extension cannot bypass native stable-path safety");
+        f=new Fixture();
+        f.Desk.sprite.GeometryValid=true;
+        f.Placer.TryCreate(f.Source,1.4f,out p);
+        Range(f.Source.sprite.bounds,f.Content.Visible,false,.6f,1f,p,out bottom,out top);
+        Check(Near(bottom,-.03f) && f.Content.LastSprite==f.Source.sprite,"base-only fitting uses the outside counter and source measurement");
     }
     private static bool Same(PortraitProfile a, PortraitProfile b)
     { return Near(a.Scale, b.Scale) && Near(a.OffsetX, b.OffsetX) && Near(a.OffsetY, b.OffsetY); }

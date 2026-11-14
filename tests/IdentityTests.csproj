@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="../src/Infrastructure/SpriteIdentity.cs" />
+    <Compile Include="SpriteIdentityTests.cs" />
+    <Compile Include="Shims/IdentityShims.cs" />
+  </ItemGroup>
+</Project>

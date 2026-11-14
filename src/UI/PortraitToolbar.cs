@@ -5,14 +5,16 @@ namespace GlassCounterPortrait
 {
     internal sealed class PortraitToolbar : IDisposable
     {
-        private const float PanelWidth = 236f;
-        private const float PanelHeight = 286f;
+        private const float PanelWidth = 296f;
+        private const float PanelHeight = 388f;
         private const float EdgeMargin = 20f;
         private CustomUIWindow window;
         private CustomUIElement scaleLabel;
+        private CustomUIElement modLabel;
+        private CustomUIElement applyModButton;
         public bool IsAlive { get { return window != null && window.IsAlive; } }
 
-        public bool Create(Action reset, Action originalSize)
+        public bool Create(Action reset, Action originalSize, Action applyToMod)
         {
             if (CustomUIManager.Instance == null) return false;
             // Official machinery widgets use the game's pixel border and palette.
@@ -20,22 +22,29 @@ namespace GlassCounterPortrait
                 CustomUIManager.LAYER_OVERLAY, null, CustomUIManager.Style.Machinery)
                 .SetSize(PanelWidth, PanelHeight).SetDraggable(true)
                 .AddLabel("滚轮：缩放\n左键拖动：移动\n右键：退出", "help")
-                .AddLabel("当前：140%", "scale")
+                .AddLabel("当前：—", "scale")
+                .AddLabel("立绘来源：识别中", "mod")
                 .AddButton("恢复自动适配", reset, "reset")
-                .WithTooltip("仅这张图恢复默认140%并自动下移，其他立绘不变。")
+                .WithTooltip("仅这张图恢复设置中的自动适配倍率和位置，覆盖之前的单图或整包调整。")
                 .AddButton("原图大小", originalSize, "original")
-                .WithTooltip("仅这张图使用100%，自动接到柜台后方并记住选择。");
+                .WithTooltip("仅这张图使用100%，自动接到柜台后方并记住选择。")
+                .AddButton("应用于此模组全部立绘", applyToMod, "applyMod")
+                .WithTooltip("将当前倍率和位置应用到这个立绘包的全部图片，覆盖该包以前的单独调整；之后出现的图片也沿用。其他模组不受影响。");
             window = builder.Show();
             if (window.frame != null && window.frame.closeButton != null)
                 window.frame.closeButton.gameObject.SetActive(false);
             scaleLabel = window.Get("scale");
+            modLabel = window.Get("mod");
+            applyModButton = window.Get("applyMod");
             // Machinery style reserves 40px for its header and 16px padding on
             // each side. Fixed multiline height prevents the help from crowding
             // the scale and button when Chinese glyph metrics change by locale.
             window.Get("help").SetPreferredSize(PanelWidth - 32f, 78f);
             scaleLabel.SetPreferredSize(PanelWidth - 32f, 26f);
+            modLabel.SetPreferredSize(PanelWidth - 32f, 48f);
             window.Get("reset").SetPreferredSize(PanelWidth - 32f, 36f);
             window.Get("original").SetPreferredSize(PanelWidth - 32f, 36f);
+            applyModButton.SetPreferredSize(PanelWidth - 32f, 36f);
             Position();
             return true;
         }
@@ -83,6 +92,31 @@ namespace GlassCounterPortrait
             if (IsAlive) scaleLabel.SetText("当前：" + Mathf.RoundToInt(scale * 100f) + "%");
         }
 
+        public void SetModState(string modName)
+        {
+            if (!IsAlive) return;
+            applyModButton.SetInteractable(!string.IsNullOrEmpty(modName));
+            modLabel.SetText(string.IsNullOrEmpty(modName) ? "无法确认立绘来源\n仍可单独调整当前图片" :
+                "立绘来源：" + ShortName(modName) + "\n整包应用会覆盖该包旧调整");
+        }
+
+        public void ShowModApplied(string modName)
+        {
+            if (IsAlive) modLabel.SetText("已应用：" + ShortName(modName) + "\n全部立绘使用当前倍率和位置");
+        }
+
+        public void ShowModUnavailable()
+        {
+            if (IsAlive) modLabel.SetText("来源或自动适配尚未确定\n整包未更改，请确认后重试");
+        }
+
+        private static string ShortName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "未知";
+            name = name.Replace('<', '〈').Replace('>', '〉').Replace('\n', ' ').Replace('\r', ' ');
+            return name.Length > 14 ? name.Substring(0, 14) + "…" : name;
+        }
+
         public bool Contains(Vector2 screenPoint)
         {
             if (!IsAlive || !window.IsVisible) return false;
@@ -102,6 +136,8 @@ namespace GlassCounterPortrait
             if (IsAlive) window.Close();
             window = null;
             scaleLabel = null;
+            modLabel = null;
+            applyModButton = null;
         }
     }
 }

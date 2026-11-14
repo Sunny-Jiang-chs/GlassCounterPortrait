@@ -1,7 +1,7 @@
 param(
     [string]$GameDir,
     [string]$DotnetPath,
-    [ValidateSet('All', 'Profile', 'Runtime', 'Alpha', 'Placement', 'View', 'Geometry', 'Floor')]
+    [ValidateSet('All', 'Profile', 'Runtime', 'Identity', 'ConfigReadout', 'Alpha', 'Placement', 'View', 'Geometry', 'Floor', 'GlassCounter')]
     [string[]]$Suite = @('All'),
     [string]$NativeAlphaFolder
 )
@@ -16,7 +16,7 @@ if (Test-Path -LiteralPath $settingsPath) {
 }
 if (-not $DotnetPath) { $DotnetPath = (Get-Command dotnet -ErrorAction Stop).Source }
 $DotnetPath = (Resolve-Path -LiteralPath $DotnetPath).Path
-$suites = @('Profile', 'Runtime', 'Alpha', 'Placement', 'View', 'Geometry', 'Floor')
+$suites = @('Profile', 'Runtime', 'Identity', 'ConfigReadout', 'Alpha', 'Placement', 'View', 'Geometry', 'Floor', 'GlassCounter')
 if ($Suite -notcontains 'All') { $suites = @($Suite | Select-Object -Unique) }
 if ($suites -contains 'Profile' -or $suites -contains 'Runtime') {
     if (-not $GameDir) { throw 'Profile and Runtime tests require GameDir or local.settings.json to reference the installed Newtonsoft.Json library.' }

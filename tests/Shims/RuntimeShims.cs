@@ -29,6 +29,7 @@ namespace UnityEngine
         public string name;
         public int layer;
         public HideFlags hideFlags;
+        public SceneManagement.Scene scene = new SceneManagement.Scene();
         public bool activeSelf = true;
         public bool activeInHierarchy => !Destroyed && activeSelf && (transform.parent == null || transform.parent.gameObject.activeInHierarchy);
         public readonly Transform transform;
@@ -43,7 +44,7 @@ namespace UnityEngine
         public Transform parent;
         public Vector3 localPosition;
         public Vector3 localScale = Vector3.one;
-        public Vector3 position => parent == null ? localPosition : parent.TransformPoint(localPosition);
+        public Vector3 position { get => parent == null ? localPosition : parent.TransformPoint(localPosition); set => localPosition = parent == null ? value : parent.InverseTransformPoint(value); }
         public void SetParent(Transform parent, bool worldPositionStays) { this.parent = parent; }
         public Vector3 TransformPoint(Vector3 p) { var value = new Vector3(p.x*localScale.x,p.y*localScale.y,p.z*localScale.z)+localPosition; return parent == null ? value : parent.TransformPoint(value); }
         public Vector3 InverseTransformPoint(Vector3 p) { if(parent != null) p = parent.InverseTransformPoint(p); p -= localPosition; return new Vector3(p.x/localScale.x,p.y/localScale.y,p.z/localScale.z); }
@@ -85,8 +86,30 @@ namespace UnityEngine
         public float xMin=>x; public float yMin=>y; public float xMax=>x+width; public float yMax=>y+height;
         public bool Contains(Vector2 p)=>p.x>=x && p.x<xMax && p.y>=y && p.y<yMax;
     }
-    public class Sprite : Object { public string name; public Bounds bounds; }
-    public class MaterialPropertyBlock {}
+    public class Texture : Object {}
+    public class Texture2D : Texture { public static readonly Texture2D whiteTexture = new Texture2D(); }
+    public class Sprite : Object
+    {
+        public string name;
+        public string ContentSignature;
+        public Bounds bounds;
+        public Texture2D texture = new Texture2D(), associatedAlphaSplitTexture;
+    }
+    public class MaterialPropertyBlock
+    {
+        private readonly Dictionary<string, object> values = new Dictionary<string, object>();
+        public void SetTexture(string name, Texture value) { values[name] = value; }
+        public Texture GetTexture(string name) { return values.TryGetValue(name, out var value) ? value as Texture : null; }
+        public void SetFloat(string name, float value) { values[name] = value; }
+        public float GetFloat(string name) { return values.TryGetValue(name, out var value) && value is float result ? result : 0f; }
+        public void SetColor(string name, Color value) { values[name] = value; }
+        public Color GetColor(string name) { return values.TryGetValue(name, out var value) && value is Color result ? result : default; }
+        internal void CopyFrom(MaterialPropertyBlock source)
+        {
+            values.Clear();
+            foreach (var pair in source.values) values.Add(pair.Key, pair.Value);
+        }
+    }
     public class SpriteRenderer : Behaviour
     {
         public Sprite sprite;
@@ -102,10 +125,16 @@ namespace UnityEngine
                 return new Bounds(new Vector3((min.x+max.x)/2,(min.y+max.y)/2,0),new Vector3(Math.Abs(max.x-min.x),Math.Abs(max.y-min.y),0));
             }
         }
-        public void GetPropertyBlock(MaterialPropertyBlock b){} public void SetPropertyBlock(MaterialPropertyBlock b){}
+        // Renderer copies property values; mutating a fetched block must not
+        // mutate source storage or a previously submitted destination block.
+        private readonly MaterialPropertyBlock block = new MaterialPropertyBlock();
+        public void GetPropertyBlock(MaterialPropertyBlock b){b.CopyFrom(block);}
+        public void SetPropertyBlock(MaterialPropertyBlock b){block.CopyFrom(b);}
     }
     public class Camera : Behaviour
     {
+        public bool orthographic=true;
+        public float IntendedSize=1.35f;
         public Vector3 WorldToScreenPoint(Vector3 p)=>new Vector3((p.x+5)*100,(p.y+5)*100,10);
         public Vector3 ScreenToWorldPoint(Vector3 p)=>new Vector3(p.x/100-5,p.y/100-5,0);
     }
@@ -134,7 +163,8 @@ namespace UnityEngine
 public class ModLog
 {
     public readonly List<object> Errors=new List<object>();
-    public void Warning(object message){} public void Error(object message){Errors.Add(message);}
+    public readonly List<object> Warnings=new List<object>();
+    public void Warning(object message){Warnings.Add(message);} public void Error(object message){Errors.Add(message);}
 }
 public class StoreUIManager : UnityEngine.MonoBehaviour
 {
@@ -157,13 +187,25 @@ public class GameOptionUIManager { public bool IsOpen; }
 public class EscapeUIManager { public UnityEngine.GameObject menuPanel; }
 public static class KeyBindHelper { public static bool SuppressHotkeys,SecondaryDown; public static bool GetKeyDown(string key)=>SecondaryDown; }
 public static class UIDragHandler { public static bool isDraggingAnyUI; }
-public static class LetterboxManager { public static int GameAreaX=0,GameAreaY=0,GameAreaWidth=1000,GameAreaHeight=1000; }
+public static class LetterboxManager
+{
+    public static int GameAreaX=0,GameAreaY=0,GameAreaWidth=1000,GameAreaHeight=1000;
+    public static int SizeWrites;
+    public static float GetIntendedOrthographicSize(UnityEngine.Camera camera)=>camera.IntendedSize;
+    public static void SetIntendedOrthographicSize(UnityEngine.Camera camera,float size){SizeWrites++;camera.IntendedSize=size;}
+}
 namespace GlassCounterPortrait
 {
-    public static class Core { public const string Id="glass_counter_portrait"; public const bool IncludeLargeCounter=false; }
+    public static class Core
+    {
+        public const string Id="glass_counter_portrait";
+        public const bool IncludeLargeCounter=false;
+        public static bool ForceCompatibility;
+        public static float AutomaticScale=1.4f, AutomaticOffsetX, AutomaticOffsetY;
+    }
     internal class ProfilePersistence
     {
-        public static ProfileStore Seed;
+        public static ProfileStore Seed = null;
         public ProfileStore Store=new ProfileStore();
         public bool Dirty;
         public ProfilePersistence(Action<string> warn){}
@@ -171,20 +213,83 @@ namespace GlassCounterPortrait
         public void MarkDirty(){Dirty=true;}
         public bool Flush(){Dirty=false;return true;}
     }
-    internal class SpriteIdentity { public string Get(UnityEngine.Sprite sprite)=>sprite.name; public void Clear(){} }
+    internal class SpriteIdentity
+    {
+        public static readonly Dictionary<UnityEngine.Sprite, (string Id,string Name)> Owners =
+            new Dictionary<UnityEngine.Sprite, (string Id,string Name)>();
+        public static int OwnerQueries;
+        public string Get(UnityEngine.Sprite sprite)=>sprite.name;
+        public bool TryGetOwner(UnityEngine.Sprite sprite,out string id,out string name)
+        {
+            OwnerQueries++;
+            if(sprite!=null && Owners.TryGetValue(sprite,out var owner)) { id=owner.Id;name=owner.Name;return true; }
+            (string Id,string Name) contentOwner = default;
+            foreach(var entry in Owners)
+            {
+                if(sprite==null || string.IsNullOrEmpty(sprite.ContentSignature) ||
+                    !string.Equals(sprite.ContentSignature,entry.Key.ContentSignature,StringComparison.Ordinal)) continue;
+                if(contentOwner.Id!=null && !string.Equals(contentOwner.Id,entry.Value.Id,StringComparison.Ordinal))
+                { id=name=null;return false; }
+                if(contentOwner.Id==null) contentOwner=entry.Value;
+            }
+            if(contentOwner.Id!=null) { id=contentOwner.Id;name=contentOwner.Name;return true; }
+            id=name=null;return false;
+        }
+        public void Clear(){}
+    }
     internal class PortraitContentBounds { public void Clear(){} }
     internal class StoreArtGeometry { public int Clears; public void Clear(){Clears++;} }
     internal class PortraitAutoPlacement
     {
         public const float DefaultScale=1.4f;
-        public static bool Fail;
+        public static bool Fail = false;
         public static int Calls;
+        public static UnityEngine.Sprite LastSprite;
+        public string LastFailureReason => Fail ? "controlled placement failure" : null;
         public PortraitAutoPlacement(StoreUIManager store,PortraitContentBounds content,PortraitViewBounds view,StoreArtGeometry geometry=null){}
         public bool TryCreate(UnityEngine.SpriteRenderer source,float scale,out PortraitProfile profile)
-        { Calls++; profile=new PortraitProfile(scale,0f,-.25f); return !Fail; }
+        {return TryCreate(source,scale,source==null?null:source.sprite,out profile);}
+        public bool TryCreate(UnityEngine.SpriteRenderer source,float scale,UnityEngine.Sprite presented,out PortraitProfile profile)
+        { Calls++; LastSprite=presented; profile=new PortraitProfile(scale,0f,presented==null||source==null||presented==source.sprite?-.25f:-.5f); return !Fail; }
     }
-    internal class GlassCounter : IDisposable { public GlassCounter(Action<string> warn){} public void Apply(){} public void Dispose(){} }
-    internal class FloorBackdrop : IDisposable { public FloorBackdrop(Action<string> warn,StoreArtGeometry geometry=null){} public void Apply(){} public void Dispose(){} }
+    internal class GlassCounter : IDisposable
+    {
+        public int ApplyCalls;
+        public bool Disposed, LastPortraitVisible, LastForceCompatibility;
+        public UnityEngine.SpriteRenderer LastFloor, LastPortrait;
+        public UnityEngine.Sprite LastPortraitSprite;
+        public UnityEngine.Vector3 LastPortraitPosition, LastPortraitScale;
+        public Action OnApply;
+        public GlassCounter(Action<string> warn){}
+        public void Apply(UnityEngine.SpriteRenderer floor, UnityEngine.SpriteRenderer portrait, bool forceCompatibility=false)
+        {
+            if (Disposed) throw new ObjectDisposedException("glass");
+            ApplyCalls++;
+            LastForceCompatibility=forceCompatibility;
+            LastFloor=floor; LastPortrait=portrait;
+            LastPortraitSprite=portrait==null?null:portrait.sprite;
+            LastPortraitPosition=portrait==null?default:portrait.transform.position;
+            LastPortraitScale=portrait==null?default:portrait.transform.localScale;
+            LastPortraitVisible=portrait!=null&&portrait.enabled&&!portrait.forceRenderingOff&&portrait.gameObject.activeInHierarchy;
+            OnApply?.Invoke();
+        }
+        public void Dispose(){Disposed=true;LastFloor=LastPortrait=null;}
+    }
+    internal class FloorBackdrop : IDisposable
+    {
+        public int ApplyCalls;
+        public UnityEngine.SpriteRenderer Display { get; private set; }
+        public UnityEngine.SpriteRenderer NativeFloor { get; private set; }
+        public FloorBackdrop(Action<string> warn=null)
+        {
+            Display=new UnityEngine.GameObject("floor").AddComponent<UnityEngine.SpriteRenderer>();
+            Display.sprite=new UnityEngine.Sprite();
+            NativeFloor=new UnityEngine.GameObject("nativeFloor").AddComponent<UnityEngine.SpriteRenderer>();
+            NativeFloor.sprite=new UnityEngine.Sprite();
+        }
+        public void Apply(){ApplyCalls++;}
+        public void Dispose(){Display=null;NativeFloor=null;}
+    }
     internal class PortraitViewBounds
     {
         public PortraitViewBounds(StoreUIManager store,StoreArtGeometry geometry=null){}
@@ -192,14 +297,30 @@ namespace GlassCounterPortrait
     }
     internal class PortraitToolbar : IDisposable
     {
-        public static bool FailCreate;
-        public bool Visible,Disposed;
+        public static bool FailCreate = false;
+        public bool Visible,Disposed,ShowingAppliedFeedback;
+        public string ModName,LastAppliedMod;
+        public int AppliedCalls,UnavailableCalls;
+        public Action Reset,OriginalSize,ApplyToMod;
         public float ShownScale;
         public bool IsAlive=>!Disposed;
-        public bool Create(Action reset,Action original){return !FailCreate;}
+        public bool Create(Action reset,Action original,Action applyToMod)
+        {Reset=reset;OriginalSize=original;ApplyToMod=applyToMod;return !FailCreate;}
+        public void SetModState(string modName){ModName=modName;ShowingAppliedFeedback=false;}
+        public void ShowModApplied(string name){LastAppliedMod=name;AppliedCalls++;ShowingAppliedFeedback=true;}
+        public void ShowModUnavailable(){UnavailableCalls++;ShowingAppliedFeedback=false;}
         public void Position(){} public void SetScale(float scale){ShownScale=scale;}
         public bool Contains(UnityEngine.Vector2 mouse)=>false;
         public void SetVisible(bool visible){Visible=visible;}
         public void Dispose(){Disposed=true;}
+    }
+}
+namespace UnityEngine.SceneManagement
+{
+    public class Scene
+    {
+        public bool isLoaded=true;
+        public bool Valid=true;
+        public bool IsValid(){return Valid;}
     }
 }

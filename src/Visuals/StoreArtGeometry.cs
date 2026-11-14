@@ -10,7 +10,7 @@ namespace GlassCounterPortrait
     /// A skin may replace or repaint the sprite while retaining the opening and
     /// opaque desk. Only read shared assets; own and release every readback.
     /// </summary>
-    internal sealed class StoreArtGeometry
+    public sealed class StoreArtGeometry
     {
         private const int Width = 960, Height = 540;
         private readonly Dictionary<Sprite, Measurement> cache = new Dictionary<Sprite, Measurement>();
@@ -39,6 +39,36 @@ namespace GlassCounterPortrait
             return MatchesCanvas(target) && Measure(target.sprite).Desk;
         }
 
+        /// <summary>
+        /// Describes the current canvas gate and an already cached desk measurement.
+        /// Call after HasDeskEdge; this method never measures or reads the GPU.
+        /// </summary>
+        public string DescribeDesk(SpriteRenderer target)
+        {
+            if (target == null) return "MatchesCanvas: renderer is null";
+            Sprite sprite = target.sprite;
+            if (sprite == null) return "MatchesCanvas: sprite is null";
+            if (!MatchesCanvas(target))
+            {
+                Bounds bounds = sprite.bounds;
+                return "MatchesCanvas: rejected; flipX=" + target.flipX + ", flipY=" + target.flipY +
+                    ", drawMode=" + target.drawMode + ", packed=" + sprite.packed +
+                    ", rect=" + sprite.rect.width + "x" + sprite.rect.height +
+                    ", ppu=" + sprite.pixelsPerUnit + ", pivot=" + sprite.pivot.x + "," + sprite.pivot.y +
+                    ", bounds.size=" + bounds.size.x + "," + bounds.size.y +
+                    ", bounds.center=" + bounds.center.x + "," + bounds.center.y;
+            }
+            Texture2D source = sprite.texture;
+            Texture2D split = sprite.associatedAlphaSplitTexture;
+            if (source == null) return "readback: source texture is null; measurement stopped before mesh";
+            Measurement remembered;
+            if (!cache.TryGetValue(sprite, out remembered) || remembered.Texture != source ||
+                remembered.Alpha != split || remembered.Version != source.updateCount ||
+                remembered.AlphaVersion != (split == null ? 0u : split.updateCount))
+                return "Measure: no current cached result; diagnostic performed no readback";
+            return "MatchesCanvas: accepted; " + remembered.DeskDiagnostic;
+        }
+
         public void Clear() { cache.Clear(); }
 
         private Measurement Measure(Sprite sprite)
@@ -56,16 +86,31 @@ namespace GlassCounterPortrait
 
             var result = new Measurement { Texture = source, Alpha = split,
                 Version = version, AlphaVersion = alphaVersion };
+            string stage = "mesh";
             try
             {
                 Color32[] pixels;
-                if (HasFullCanvasMesh(sprite) && TryRead(sprite, source, split, out pixels))
-                    Inspect(pixels, split != null, out result.Wall, out result.Desk);
+                if (!HasFullCanvasMesh(sprite))
+                    result.DeskDiagnostic = "mesh: rejected; not a complete four-corner canvas mesh";
+                else
+                {
+                    stage = "readback";
+                    if (!TryRead(sprite, source, split, out pixels))
+                        result.DeskDiagnostic = "readback: rejected textureRect/split dimensions or pixel count";
+                    else
+                    {
+                        stage = "Inspect";
+                        Inspect(pixels, split != null, out result.Wall, out result.Desk);
+                        result.DeskDiagnostic = result.Desk ? "Inspect: desk accepted (cached)" :
+                            DescribeDeskPixels(pixels, split != null);
+                    }
+                }
             }
-            catch (Exception)
+            catch (Exception error)
             {
                 // Unknown/custom assets decline this layout only. A new sprite
                 // or texture content update is measured again automatically.
+                result.DeskDiagnostic = "exception at " + stage + ": " + error.Message;
             }
             cache[sprite] = result;
             return result;
@@ -167,11 +212,27 @@ namespace GlassCounterPortrait
 
         private static byte Alpha(Color32 pixel, bool split) { return split ? pixel.r : pixel.a; }
 
+        private static string DescribeDeskPixels(Color32[] pixels, bool split)
+        {
+            if (pixels == null || pixels.Length != Width * Height)
+                return "Inspect: rejected pixel count";
+            for (int y = 270; y < 329; y++)
+                for (int x = 324; x < 639; x++)
+                {
+                    byte value = Alpha(pixels[(Height - 1 - y) * Width + x], split);
+                    if (value < 240)
+                        return "Inspect: desk alpha=" + value + " below 240 at x=" + x + ", top-y=" + y +
+                            "; channel=" + (split ? "split.r" : "source.a");
+                }
+            return "Inspect: rejected; no failing desk pixel found";
+        }
+
         private sealed class Measurement
         {
             public Texture2D Texture, Alpha;
             public uint Version, AlphaVersion;
             public bool Wall, Desk;
+            public string DeskDiagnostic;
         }
     }
 }

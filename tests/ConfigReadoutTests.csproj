@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="../src/UI/AutomaticConfigReadout.cs" />
+    <Compile Include="ConfigReadoutTests.cs" />
+    <Compile Include="Shims/ConfigReadoutShims.cs" />
+  </ItemGroup>
+</Project>

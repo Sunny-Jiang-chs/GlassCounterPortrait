@@ -1,296 +1,312 @@
 using System;
-using System.Collections.Generic;
 using UnityEngine;
-using UnityEngine.SceneManagement;
+using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
 
 namespace GlassCounterPortrait
 {
     /// <summary>
-    /// Converts only the guest's small front counter into pixel glass.
-    /// The game has no counter-appearance registration API. This deliberately
-    /// touches only the known scene renderers, not inventory, colliders or materials.
+    /// A private, opaque floor/portrait/glass composition over the small counter.
+    /// Only our supplied displays are read. Native and skin renderers are never
+    /// found, sampled, hidden or changed.
     /// </summary>
     internal sealed class GlassCounter : IDisposable
     {
-        private const int ArtWidth = 960;
-        private const int ArtHeight = 540;
+        private const int CounterOrder = 7;
+        private const float ForegroundDepth = -.01f;
+        private const int MaskLeft = 337, MaskTop = 210, MaskWidth = 286, MaskHeight = 46;
+        private const int GlassLeft = 338, GlassTop = 210, GlassWidth = 285, GlassHeight = 46;
+        private static readonly int MainTexId = Shader.PropertyToID("_MainTex");
+        private static readonly int AlphaTexId = Shader.PropertyToID("_AlphaTex");
+        private static readonly int ExternalAlphaId = Shader.PropertyToID("_EnableExternalAlpha");
         private readonly Action<string> warn;
-        private readonly List<Replacement> replacements = new List<Replacement>();
-        private readonly HashSet<string> attempted = new HashSet<string>();
-        private readonly HashSet<string> missingWarnings = new HashSet<string>();
+        private readonly MaterialPropertyBlock floorProperties = new MaterialPropertyBlock();
+        private readonly MaterialPropertyBlock portraitProperties = new MaterialPropertyBlock();
+        private Transform anchor;
         private int sceneHandle = -1;
-        private bool disposed;
+        private GameObject root;
+        private SortingGroup sortingGroup;
+        private bool forced;
+        private SpriteRenderer floorDisplay, portraitDisplay, glassDisplay;
+        private Material material;
+        private Texture2D maskTexture, glassTexture;
+        private Sprite maskSprite, glassSprite;
+        private bool disposed, warned;
+        private float retryAfter;
 
-        public GlassCounter(Action<string> warn = null)
+        public GlassCounter(Action<string> warn = null) { this.warn = warn; }
+
+        public void Apply(SpriteRenderer floor, SpriteRenderer portrait, bool forceCompatibility = false)
         {
-            this.warn = warn;
-        }
-
-        /// <summary>Call on the Unity main thread after the store scene is ready.</summary>
-        public void Apply()
-        {
-            if (disposed || StoreUIManager.Instance == null)
-                return;
-
-            Scene scene = StoreUIManager.Instance.gameObject.scene;
-            if (!scene.IsValid() || !scene.isLoaded)
-                return;
-
-            if (scene.handle != sceneHandle)
+            if (disposed) return;
+            try
             {
-                ReleaseReplacements();
-                attempted.Clear();
-                missingWarnings.Clear();
-                sceneHandle = scene.handle;
-            }
-
-            // A completed scene needs no searches or GPU work on later calls.
-            if (attempted.Count == 1)
-                return;
-
-            var renderers = new List<SpriteRenderer>();
-            foreach (GameObject root in scene.GetRootGameObjects())
-                renderers.AddRange(root.GetComponentsInChildren<SpriteRenderer>(true));
-
-            ApplySurface(renderers, "front_counter", "front_counter");
-        }
-
-        private void ApplySurface(List<SpriteRenderer> renderers, string objectName,
-            string spriteName)
-        {
-            if (attempted.Contains(objectName))
-                return;
-
-            SpriteRenderer target = null;
-            int candidates = 0;
-            foreach (SpriteRenderer renderer in renderers)
-            {
-                if (renderer != null && renderer.gameObject.name == objectName)
+                if (!Visible(floor)) { Hide(); return; }
+                var scene = floor.gameObject.scene;
+                if (!scene.IsValid() || !scene.isLoaded) { Release(); return; }
+                if (Time.unscaledTime < retryAfter) return;
+                if (root == null || anchor != floor.transform || sceneHandle != scene.handle)
                 {
-                    target = renderer;
-                    candidates++;
+                    Release();
+                    anchor = floor.transform;
+                    sceneHandle = scene.handle;
+                    Mount(floor.gameObject.layer);
                 }
+                SetCompatibility(forceCompatibility);
+                if (forced)
+                {
+                    // This Unity version has no SortingGroup.sortAtRoot. Keep
+                    // only our forced group at the scene root so an ancestor's
+                    // sorting group cannot cap its priority; follow our anchor.
+                    root.transform.position = anchor.TransformPoint(new Vector3(0f, 0f, ForegroundDepth));
+                    root.transform.rotation = anchor.rotation;
+                    root.transform.localScale = anchor.lossyScale;
+                }
+                float opacity = forced ? ShutterOpenness(scene.handle) : 1f;
+                if (opacity <= 0f) { Hide(); return; }
+                root.SetActive(true);
+                CopyDisplay(floor, floorDisplay, floorProperties, opacity);
+                if (Visible(portrait)) CopyDisplay(portrait, portraitDisplay, portraitProperties, opacity);
+                else portraitDisplay.enabled = false;
+                glassDisplay.color = new Color(1f, 1f, 1f, opacity);
+                glassDisplay.enabled = true;
+                warned = false;
             }
-
-            if (candidates == 0)
+            catch (Exception error)
             {
-                // A lifecycle callback can precede scene initialization. Permit a
-                // later Apply without logging the same missing surface repeatedly.
-                if (missingWarnings.Add(objectName))
-                    Warn("尚未找到柜台图层 " + objectName + "，本次保留原显示。");
-                return;
-            }
-
-            attempted.Add(objectName);
-            if (candidates != 1 || target.sprite == null || target.sprite.name != spriteName)
-            {
-                Warn("柜台图层 " + objectName + " 的结构或贴图已变化，保留当前显示。");
-                return;
-            }
-
-            Sprite source = target.sprite;
-            if (source.rect.width != ArtWidth || source.rect.height != ArtHeight || source.packed)
-            {
-                Warn("柜台贴图 " + spriteName + " 与已核对的 960×540 原版布局不同，保留当前显示。");
-                return;
-            }
-
-            Texture2D generatedTexture = null;
-            Sprite generatedSprite = null;
-            try
-            {
-                generatedTexture = CreateGlassTexture(source);
-                Vector2 pivot = new Vector2(source.pivot.x / source.rect.width,
-                    source.pivot.y / source.rect.height);
-                generatedSprite = Sprite.Create(generatedTexture,
-                    new Rect(0, 0, ArtWidth, ArtHeight), pivot,
-                    source.pixelsPerUnit, 0, SpriteMeshType.FullRect, source.border, false);
-                generatedSprite.name = "glass_counter_portrait." + spriteName;
-                generatedSprite.hideFlags = HideFlags.DontSave;
-
-                var replacement = new Replacement(target, source, target.color,
-                    generatedSprite, generatedTexture);
-                target.sprite = generatedSprite;
-                // Keep renderer tint, sorting, transform, material and all scene
-                // interactions unchanged. Opacity lives only in our new texture.
-                replacements.Add(replacement);
-            }
-            catch (Exception ex)
-            {
-                if (target != null && target.sprite == generatedSprite)
-                    target.sprite = source;
-                if (generatedSprite != null)
-                    Object.Destroy(generatedSprite);
-                if (generatedTexture != null)
-                    Object.Destroy(generatedTexture);
-                Warn("玻璃柜台 " + spriteName + " 未能生成，已保留原显示：" + ex.Message);
+                Release();
+                retryAfter = Time.unscaledTime + 1f;
+                if (!warned) { warned = true; warn?.Invoke("柜台前景暂未就绪：" + error.Message); }
             }
         }
 
-        private static Texture2D CreateGlassTexture(Sprite source)
+        private static bool Visible(SpriteRenderer renderer)
         {
-            Rect textureRect = source.textureRect;
-            if (textureRect.width != ArtWidth || textureRect.height != ArtHeight ||
-                source.textureRectOffset != Vector2.zero)
-                throw new InvalidOperationException("不支持已裁边的柜台贴图。");
+            return renderer != null && renderer.sprite != null && renderer.enabled &&
+                !renderer.forceRenderingOff && renderer.gameObject.activeInHierarchy;
+        }
 
-            // The shipped textures need not be CPU-readable. Make a private GPU
-            // copy, then read back only this sprite's rectangle; never alter the
-            // source texture or shared renderer material.
-            RenderTexture previous = RenderTexture.active;
-            RenderTexture temporary = null;
-            Texture2D result = null;
-            try
+        private void SetCompatibility(bool enabled)
+        {
+            if (forced == enabled) return;
+            forced = enabled;
+            int layer = 0;
+            if (enabled)
             {
-                Texture2D sourceTexture = source.texture;
-                temporary = RenderTexture.GetTemporary(sourceTexture.width,
-                    sourceTexture.height, 0, RenderTextureFormat.ARGB32,
-                    RenderTextureReadWrite.Default);
-                temporary.filterMode = FilterMode.Point;
-                Graphics.Blit(sourceTexture, temporary);
-                RenderTexture.active = temporary;
-                result = new Texture2D(ArtWidth, ArtHeight, TextureFormat.RGBA32, false);
-                result.name = "glass_counter_portrait.runtime_glass";
-                result.hideFlags = HideFlags.DontSave;
-                result.filterMode = FilterMode.Point;
-                result.wrapMode = TextureWrapMode.Clamp;
-                result.ReadPixels(textureRect, 0, 0, false);
-
-                Color32[] original = result.GetPixels32();
-                Color32[] pixels = (Color32[])original.Clone();
-                for (int y = 0; y < ArtHeight; y++)
+                int highest = int.MinValue;
+                // Sorting layers are fixed by the game. Query only on a mode
+                // change; no scene scan or inspection of another mod's art.
+                foreach (SortingLayer candidate in SortingLayer.layers)
                 {
-                    // Unity pixels start at the bottom; the art coordinates below
-                    // are measured from the top of the verified source image.
-                    int artY = ArtHeight - 1 - y;
-                    for (int x = 0; x < ArtWidth; x++)
+                    if (candidate.value > highest)
                     {
-                        int index = y * ArtWidth + x;
-                        Color32 pixel = original[index];
-                        if (pixel.a == 0)
-                            continue;
-
-                        // Muted green glass, with a separate cut edge and lower
-                        // thickness band. Geometry comes from the original alpha,
-                        // so the counter keeps its exact footprint and occlusion.
-                        Color32 converted = new Color32(91, 119, 113, 36);
-                        bool top = IsBoundary(original, x, y + 1);
-                        bool bottom = IsBoundary(original, x, y - 1);
-                        bool side = IsBoundary(original, x - 1, y) ||
-                            IsBoundary(original, x + 1, y);
-                        if (top)
-                        {
-                            converted = new Color32(159, 172, 153, 196);
-                        }
-                        else if (bottom)
-                        {
-                            converted = new Color32(67, 85, 80, 174);
-                        }
-                        else if (IsBoundary(original, x, y - 4))
-                        {
-                            // Four native pixels of laminated edge, visible even
-                            // against a dark floor without hiding the customer.
-                            converted = !IsBoundary(original, x, y - 3)
-                                ? new Color32(146, 165, 150, 136)
-                                : new Color32(100, 132, 122, 110);
-                        }
-                        else if (side || IsBoundary(original, x, y + 2))
-                        {
-                            converted = new Color32(116, 143, 131, 136);
-                        }
-                        else
-                        {
-                            int diagonal = x + artY * 2;
-                            if (Math.Abs(diagonal - 836) <= 5 ||
-                                Math.Abs(diagonal - 1030) <= 2)
-                            {
-                                converted = new Color32(174, 185, 169, 64);
-                            }
-                        }
-                        converted.a = (byte)((pixel.a * converted.a + 127) / 255);
-                        pixels[index] = converted;
+                        highest = candidate.value;
+                        layer = candidate.id;
                     }
                 }
-                result.SetPixels32(pixels);
-                result.Apply(false, true);
-                return result;
             }
-            catch
-            {
-                if (result != null)
-                    Object.Destroy(result);
-                throw;
-            }
-            finally
-            {
-                RenderTexture.active = previous;
-                if (temporary != null)
-                    RenderTexture.ReleaseTemporary(temporary);
-            }
+            sortingGroup.sortingLayerID = layer;
+            sortingGroup.sortingOrder = enabled ? short.MaxValue : CounterOrder;
+            root.transform.SetParent(enabled ? null : anchor, false);
+            root.transform.localPosition = new Vector3(0f, 0f, ForegroundDepth);
+            root.transform.localRotation = Quaternion.identity;
+            root.transform.localScale = Vector3.one;
         }
 
-        private static bool IsBoundary(Color32[] pixels, int x, int y)
+        private static float ShutterOpenness(int scene)
         {
-            return x < 0 || x >= ArtWidth || y < 0 || y >= ArtHeight ||
-                pixels[y * ArtWidth + x].a < 16;
+            StoreShutterButton shutter = StoreShutterButton.Instance;
+            if (shutter == null || shutter.gameObject.scene.handle != scene ||
+                shutter.blockerGameObject == null || shutter.blockerGameObject.scene.handle != scene)
+                return 0f;
+            // The visible door is a UI Image; its object can be inactive while
+            // the native animation still updates its position. Read its actual
+            // travel, not the target open/closed flag or GameObject visibility.
+            Vector3 travel = shutter.blockerEndPosition - shutter.blockerStartPosition;
+            Vector3 offset = shutter.blockerGameObject.transform.localPosition - shutter.blockerStartPosition;
+            float lengthSquared = Vector3.Dot(travel, travel);
+            if (lengthSquared <= .0001f || float.IsNaN(lengthSquared) || float.IsInfinity(lengthSquared)) return 0f;
+            float progress = Vector3.Dot(offset, travel) / lengthSquared;
+            if (float.IsNaN(progress) || float.IsInfinity(progress)) return 0f;
+            return Mathf.Clamp01(progress);
+        }
+
+        private void Mount(int gameLayer)
+        {
+            Shader shader = Shader.Find("Sprites/Default");
+            if (shader == null) throw new InvalidOperationException("Sprite 显示材质尚未就绪。");
+            material = new Material(shader) { name = "glass_counter_portrait.foreground_material", hideFlags = HideFlags.DontSave };
+            root = NewChild("glass_counter_portrait.counter_foreground", anchor, gameLayer);
+            root.transform.localPosition = new Vector3(0f, 0f, ForegroundDepth);
+            sortingGroup = root.AddComponent<SortingGroup>();
+            sortingGroup.sortingLayerID = 0;
+            sortingGroup.sortingOrder = CounterOrder;
+            // Native level1: counter order7/z0, shutters order8+, cameras at z-10.
+            // The group is slightly nearer within order7; order8 always wins.
+
+            maskTexture = NewTexture(MaskWidth, MaskHeight, "counter_mask");
+            var maskPixels = new Color32[MaskWidth * MaskHeight];
+            for (int i = 0; i < maskPixels.Length; i++) maskPixels[i] = new Color32(255, 255, 255, 255);
+            maskTexture.SetPixels32(maskPixels);
+            maskTexture.Apply(false, true);
+            maskSprite = NewSprite(maskTexture, "counter_mask");
+            GameObject maskHost = NewChild("glass_counter_portrait.counter_mask", root.transform, gameLayer);
+            maskHost.transform.localPosition = CanvasCenter(MaskLeft, MaskTop, MaskWidth, MaskHeight);
+            SpriteMask mask = maskHost.AddComponent<SpriteMask>();
+            mask.sprite = maskSprite;
+            mask.alphaCutoff = .5f;
+            mask.isCustomRangeActive = true;
+            mask.backSortingLayerID = 0;
+            mask.frontSortingLayerID = 0;
+            mask.backSortingOrder = -1;
+            mask.frontSortingOrder = 2;
+            // A SpriteMask inside this SortingGroup is confined to this group's
+            // renderers. No native or another mod's SpriteRenderer is masked.
+
+            floorDisplay = NewRenderer("counter_floor", 0, gameLayer, SpriteMaskInteraction.VisibleInsideMask);
+            portraitDisplay = NewRenderer("counter_portrait", 1, gameLayer, SpriteMaskInteraction.VisibleInsideMask);
+            glassDisplay = NewRenderer("counter_glass", 2, gameLayer, SpriteMaskInteraction.None);
+            glassTexture = NewTexture(GlassWidth, GlassHeight, "counter_glass");
+            glassTexture.SetPixels32(CreateGlassPixels());
+            glassTexture.Apply(false, true);
+            glassSprite = NewSprite(glassTexture, "counter_glass");
+            glassDisplay.sprite = glassSprite;
+            glassDisplay.transform.localPosition = CanvasCenter(GlassLeft, GlassTop, GlassWidth, GlassHeight);
+            BindTexture(glassDisplay, glassSprite, new MaterialPropertyBlock());
+        }
+
+        private static GameObject NewChild(string name, Transform parent, int layer)
+        {
+            var host = new GameObject(name) { hideFlags = HideFlags.DontSave, layer = layer };
+            host.transform.SetParent(parent, false);
+            host.transform.localPosition = Vector3.zero;
+            host.transform.localRotation = Quaternion.identity;
+            host.transform.localScale = Vector3.one;
+            return host;
+        }
+
+        private SpriteRenderer NewRenderer(string suffix, int order, int gameLayer, SpriteMaskInteraction mask)
+        {
+            var host = NewChild("glass_counter_portrait." + suffix, root.transform, gameLayer);
+            SpriteRenderer renderer = host.AddComponent<SpriteRenderer>();
+            renderer.sharedMaterial = material;
+            renderer.sortingLayerID = 0;
+            renderer.sortingOrder = order;
+            renderer.maskInteraction = mask;
+            return renderer;
+        }
+
+        private static Texture2D NewTexture(int width, int height, string suffix)
+        {
+            return new Texture2D(width, height, TextureFormat.RGBA32, false)
+            {
+                name = "glass_counter_portrait." + suffix,
+                hideFlags = HideFlags.DontSave,
+                filterMode = FilterMode.Point,
+                wrapMode = TextureWrapMode.Clamp
+            };
+        }
+
+        private static Sprite NewSprite(Texture2D texture, string suffix)
+        {
+            Sprite sprite = Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height),
+                new Vector2(.5f, .5f), 100f, 0, SpriteMeshType.FullRect);
+            sprite.name = "glass_counter_portrait." + suffix;
+            sprite.hideFlags = HideFlags.DontSave;
+            return sprite;
+        }
+
+        private static Vector3 CanvasCenter(int left, int top, int width, int height)
+        {
+            return new Vector3((left + width * .5f - 480f) / 100f,
+                (270f - top - height * .5f) / 100f, 0f);
+        }
+
+        private static Color32[] CreateGlassPixels()
+        {
+            var pixels = new Color32[GlassWidth * GlassHeight];
+            for (int y = 0; y < GlassHeight; y++)
+                for (int x = 0; x < GlassWidth; x++)
+                {
+                    Color32 color = new Color32(91, 119, 113, 36);
+                    if (y == GlassHeight - 1) color = new Color32(159, 172, 153, 196);
+                    else if (y == 0) color = new Color32(67, 85, 80, 174);
+                    else if (y < 4) color = new Color32(100, 132, 122, 110);
+                    else if (x == 0 || x == GlassWidth - 1 || y >= GlassHeight - 2)
+                        color = new Color32(116, 143, 131, 136);
+                    else
+                    {
+                        int diagonal = GlassLeft + x + (GlassTop + GlassHeight - 1 - y) * 2;
+                        if (Math.Abs(diagonal - 836) <= 5 || Math.Abs(diagonal - 1030) <= 2)
+                            color = new Color32(174, 185, 169, 64);
+                    }
+                    pixels[y * GlassWidth + x] = color;
+                }
+            return pixels;
+        }
+
+        private void CopyDisplay(SpriteRenderer source, SpriteRenderer target, MaterialPropertyBlock properties, float opacity)
+        {
+            target.sprite = source.sprite;
+            Color tint = source.color;
+            tint.a *= opacity;
+            target.color = tint;
+            target.flipX = source.flipX;
+            target.flipY = source.flipY;
+            target.gameObject.layer = root.layer;
+            // Read only the already-adjusted display owned by this mod. The
+            // foreground uses its own material and never copies a source MPB.
+            target.transform.position = source.transform.position;
+            target.transform.rotation = source.transform.rotation;
+            Vector3 worldScale = source.transform.lossyScale;
+            Vector3 parentScale = root.transform.lossyScale;
+            if (Mathf.Abs(parentScale.x) < .0001f || Mathf.Abs(parentScale.y) < .0001f || Mathf.Abs(parentScale.z) < .0001f)
+                throw new InvalidOperationException("柜台前景锚点缩放无效。");
+            target.transform.localScale = new Vector3(worldScale.x / parentScale.x,
+                worldScale.y / parentScale.y, worldScale.z / parentScale.z);
+            BindTexture(target, source.sprite, properties);
+            target.enabled = true;
+        }
+
+        private static void BindTexture(SpriteRenderer renderer, Sprite sprite, MaterialPropertyBlock properties)
+        {
+            Texture2D alpha = sprite.associatedAlphaSplitTexture;
+            properties.SetTexture(MainTexId, sprite.texture);
+            properties.SetTexture(AlphaTexId, alpha != null ? alpha : Texture2D.whiteTexture);
+            properties.SetFloat(ExternalAlphaId, alpha != null ? 1f : 0f);
+            renderer.SetPropertyBlock(properties);
+        }
+
+        private void Hide()
+        {
+            if (root != null) root.SetActive(false);
+            if (anchor == null) Release();
+        }
+
+        private void Release()
+        {
+            if (root != null) { root.SetActive(false); Object.Destroy(root); }
+            if (maskSprite != null) Object.Destroy(maskSprite);
+            if (glassSprite != null) Object.Destroy(glassSprite);
+            if (maskTexture != null) Object.Destroy(maskTexture);
+            if (glassTexture != null) Object.Destroy(glassTexture);
+            if (material != null) Object.Destroy(material);
+            root = null;
+            sortingGroup = null;
+            forced = false;
+            floorDisplay = portraitDisplay = glassDisplay = null;
+            anchor = null;
+            sceneHandle = -1;
+            maskSprite = glassSprite = null;
+            maskTexture = glassTexture = null;
+            material = null;
         }
 
         public void Dispose()
         {
-            if (disposed)
-                return;
+            if (disposed) return;
             disposed = true;
-            ReleaseReplacements();
-            attempted.Clear();
-            missingWarnings.Clear();
-        }
-
-        private void ReleaseReplacements()
-        {
-            foreach (Replacement replacement in replacements)
-            {
-                SpriteRenderer renderer = replacement.Renderer;
-                if (renderer != null && renderer.sprite == replacement.GlassSprite)
-                {
-                    renderer.sprite = replacement.OriginalSprite;
-                    // The module never retints a renderer. Restore the captured
-                    // color only while it still equals the value we left there.
-                    if (renderer.color.Equals(replacement.AppliedColor))
-                        renderer.color = replacement.OriginalColor;
-                }
-                if (replacement.GlassSprite != null)
-                    Object.Destroy(replacement.GlassSprite);
-                if (replacement.Texture != null)
-                    Object.Destroy(replacement.Texture);
-            }
-            replacements.Clear();
-        }
-
-        private void Warn(string message)
-        {
-            warn?.Invoke(message);
-        }
-
-        private sealed class Replacement
-        {
-            public readonly SpriteRenderer Renderer;
-            public readonly Sprite OriginalSprite;
-            public readonly Color OriginalColor;
-            public readonly Color AppliedColor;
-            public readonly Sprite GlassSprite;
-            public readonly Texture2D Texture;
-
-            public Replacement(SpriteRenderer renderer, Sprite originalSprite,
-                Color originalColor, Sprite glassSprite, Texture2D texture)
-            {
-                Renderer = renderer;
-                OriginalSprite = originalSprite;
-                OriginalColor = originalColor;
-                AppliedColor = originalColor;
-                GlassSprite = glassSprite;
-                Texture = texture;
-            }
+            Release();
         }
     }
 }

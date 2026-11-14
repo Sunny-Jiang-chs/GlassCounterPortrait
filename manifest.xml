@@ -3,8 +3,8 @@
   <ID>glass_counter_portrait</ID>
   <Name>玻璃柜台</Name>
   <Author>SunnyJ</Author>
-  <ModVersion>0.1.5</ModVersion>
-  <Description>客人小柜台玻璃化，补上与走廊衔接的地面；未调整的立绘自动放大至140%并下移衔接柜台。顾客视窗内可滚轮缩放、左键拖动，按图记忆，退出后继续生效。玩家大柜台保持原样，不附带人物立绘。</Description>
+  <ModVersion>0.1.17</ModVersion>
+  <Description>客人小柜台以独立地板、立绘和玻璃显示，可开启强制兼容置顶并随卷帘门开合淡入淡出。设置中可调整自动适配倍率和位置并直接看到数值；顾客视窗内可滚轮缩放、左键拖动，也可将当前调整应用于同一立绘模组的全部图片。无需其他前置，不附带人物立绘。</Description>
   <GameVersions><Version>0.46D</Version></GameVersions>
   <Prerequisites />
   <Assemblies><Assembly>GlassCounterPortrait.dll</Assembly></Assemblies>

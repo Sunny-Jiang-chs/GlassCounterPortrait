@@ -2,6 +2,7 @@
   <PropertyGroup><NeedsGameJson>true</NeedsGameJson></PropertyGroup>
   <ItemGroup>
     <Compile Include="../src/PortraitRuntime.cs" />
+    <Compile Include="../src/Extensions/PortraitExtensions.cs" />
     <Compile Include="../src/Profiles/*.cs" />
     <Compile Include="RuntimeTests.cs" />
     <Compile Include="Shims/RuntimeShims.cs" />

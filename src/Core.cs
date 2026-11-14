@@ -7,9 +7,33 @@ namespace GlassCounterPortrait
     {
         public const string Id = "glass_counter_portrait";
         internal static PortraitRuntime Runtime;
+        private static ConfigEntry<bool> forceCompatibility;
+        private static ConfigEntry<int> automaticScalePercent;
+        private static ConfigEntry<int> automaticOffsetXPercent;
+        private static ConfigEntry<int> automaticOffsetYPercent;
+        internal static bool ForceCompatibility { get { return forceCompatibility != null && forceCompatibility.Value; } }
+        internal static float AutomaticScale { get { return automaticScalePercent == null ? 1.4f : Mathf.Clamp(automaticScalePercent.Value, 35, 400) / 100f; } }
+        internal static float AutomaticOffsetX { get { return automaticOffsetXPercent == null ? 0f : Mathf.Clamp(automaticOffsetXPercent.Value, -100, 100) / 100f; } }
+        internal static float AutomaticOffsetY { get { return automaticOffsetYPercent == null ? 0f : Mathf.Clamp(automaticOffsetYPercent.Value, -100, 100) / 100f; } }
         private ModLog log;
 
-        public void Init(ModManifest manifest) { log = new ModLog(manifest); }
+        public void Init(ModManifest manifest)
+        {
+            log = new ModLog(manifest);
+            ModConfig config = ModHelper.GetConfig(manifest.ID);
+            automaticScalePercent = config.Define("auto_scale_percent", 140, "自动适配",
+                () => "自动适配倍率（%）", 35, 400,
+                () => "未单独调整或明确恢复自动适配的立绘使用此倍率。默认140%，可改为125%等；应用后立即生效。", false);
+            automaticOffsetXPercent = config.Define("auto_offset_x_percent", 0, "自动适配",
+                () => "水平位置修正（%）", -100, 100,
+                () => "在自动摆放基础上左右移动，按原图画布宽度计算。正值向右，负值向左，默认0。单图与整包手动设置不受影响。", false);
+            automaticOffsetYPercent = config.Define("auto_offset_y_percent", 0, "自动适配",
+                () => "垂直位置修正（%）", -100, 100,
+                () => "在自动摆放基础上上下移动，按原图画布高度计算。正值向上，负值向下，默认0；上移可能露出原图下沿。", false);
+            forceCompatibility = config.Define("force_compatibility", false, "兼容性",
+                () => "强制兼容（玻璃柜台置顶）",
+                () => "柜台被装修遮挡时开启。玻璃、后方地板和立绘会覆盖店铺装饰，随卷帘门开合淡入淡出；可能与装修风格不一致。应用后立即生效。", false);
+        }
 
         public void OnEnable()
         {
@@ -38,6 +62,18 @@ namespace GlassCounterPortrait
         private static bool Prefix()
         {
             return Core.Runtime == null || !Core.Runtime.OwnsObserverInput;
+        }
+    }
+
+    // The native observer writes its pose each Update. Suspend only that write
+    // while a registered extension owns the current observer framing; ordinary
+    // play and the base mod continue to use the unmodified native camera path.
+    [HarmonyPatch(typeof(StoreUIManager), "UpdateMagnifyCamera")]
+    internal static class ObserverFramingPatch
+    {
+        private static bool Prefix(StoreUIManager __instance)
+        {
+            return Core.Runtime == null || !Core.Runtime.OwnsObserverFraming(__instance);
         }
     }
 }

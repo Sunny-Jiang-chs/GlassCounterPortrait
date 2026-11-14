@@ -7,7 +7,7 @@ namespace GlassCounterPortrait
     /// renderer, sorting order, transform or mask. The caller can use this area
     /// to keep a dragged portrait from becoming completely hidden by the wall.
     /// </summary>
-    internal sealed class PortraitViewBounds
+    public sealed class PortraitViewBounds
     {
         private const int ArtWidth = 960;
         private const int ArtHeight = 540;

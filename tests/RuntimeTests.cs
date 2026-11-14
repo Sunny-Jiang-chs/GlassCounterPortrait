@@ -149,12 +149,12 @@ internal static class RuntimeTests
             var beforeShooting = Display(runtime);
             store.isShootingMode = true;
             Frame(runtime);
-            Check(Display(runtime) == null, "shooting releases presentation override");
-            Check(!source.forceRenderingOff, "shooting restores original renderer visibility");
-            Check(beforeShooting.Destroyed || beforeShooting.gameObject.Destroyed, "shooting destroys only private visual");
+            Check(Display(runtime) == beforeShooting, "shooting retains the same adjusted private display");
+            Check(source.forceRenderingOff, "shooting continues suppressing the unadjusted native image");
+            Check(!beforeShooting.Destroyed && !beforeShooting.gameObject.Destroyed, "shooting keeps private visual until the native actor hides");
             store.isShootingMode = false;
             Frame(runtime);
-            Near(Display(runtime).transform.localScale.x, 1.8f, "return from shooting reapplies per-image preference");
+            Near(Display(runtime).transform.localScale.x, 1.8f, "return from shooting keeps per-image preference without rebinding");
 
             source.gameObject.SetActive(false);
             Frame(runtime);
@@ -199,7 +199,7 @@ internal static class RuntimeTests
             store.isMagnifyingMode = false;
             store.isShot = true;
             Frame(runtime);
-            Check(Display(runtime) == null && !source.forceRenderingOff, "post-shot state restores native outcome rendering outside shooting mode");
+            Check(Display(runtime) != null && source.forceRenderingOff, "post-shot visible actor retains its adjusted display until native hide");
             store.isShot = false;
             store.isMagnifyingMode = true;
             Frame(runtime);
@@ -249,7 +249,17 @@ internal static class RuntimeTests
             Check(faultLog.Errors.Count == 1, "failed editor does not retry and log on every frame");
             failedRuntime.Shutdown();
             PortraitToolbar.FailCreate = false;
+            TestShootingLifecycle();
             TestAutomaticDefaults();
+            TestExtensions();
+            TestVisualAccess();
+            TestPresentedTextureBindings();
+            TestGlassCompositionOrder();
+            TestForceCompatibilitySetting();
+            TestAutomaticSettings();
+            TestApplyToModAndReload();
+            TestModOwnershipAndGeometry();
+            TestContentRecoveredOwnerAndBulk();
             Console.WriteLine("PASS: " + count + " runtime lifecycle assertions (controlled API shims, no Unity engine).");
             return 0;
         }
@@ -258,6 +268,214 @@ internal static class RuntimeTests
             Console.Error.WriteLine(e);
             return 1;
         }
+    }
+
+    private static void TestGlassCompositionOrder()
+    {
+        ProfilePersistence.Seed = new ProfileStore();
+        ProfilePersistence.Seed.Set("glass-composition", 1.7f, .1f, -.2f);
+        PlayerStore.Instance = new PlayerStore { currentClientInstance = new object() };
+        CustomUIManager.Instance = new CustomUIManager();
+        var store = NewStore();
+        var source = NewSource("glass-composition");
+        var log = new ModLog();
+        var runtime = new PortraitRuntime();
+        runtime.Initialize(log);
+        Frame(runtime);
+        var glass = Field<GlassCounter>(runtime, "glass");
+        var floor = Field<FloorBackdrop>(runtime, "floor");
+        Check(glass.ApplyCalls == 1 && floor.ApplyCalls == 1, "first frame composes one glass display after scene setup");
+        Check(glass.LastFloor == floor.Display && glass.LastPortrait == Display(runtime), "glass borrows only the owned floor and adjusted portrait");
+        Near(glass.LastPortraitScale.x, 1.7f, "first composition sees the saved portrait scale");
+        Near(glass.LastPortraitPosition.y, -.8f, "first composition sees the fitted portrait position");
+
+        int floorCallsAtComposition = 0;
+        glass.OnApply = () => floorCallsAtComposition = floor.ApplyCalls;
+        source.transform.position = new Vector3(2f, 1f, 0f);
+        Frame(runtime);
+        Check(floorCallsAtComposition == 2 && glass.ApplyCalls == 2, "floor updates before composition on the same ordinary trading frame");
+        Near(glass.LastPortraitPosition.x, Display(runtime).transform.position.x, "composition follows this frame's native actor motion");
+
+        store.isMagnifyingMode = true;
+        Input.mousePosition = new Vector3(500, 500, 0);
+        Input.mouseScrollDelta = new Vector2(0, 1);
+        Frame(runtime);
+        Check(glass.LastPortraitScale.x > 1.7f, "composition includes a scroll edit made during this frame");
+        Near(glass.LastPortraitScale.x, Display(runtime).transform.localScale.x, "glass never captures the portrait before pointer editing finishes");
+        Near(glass.LastPortraitPosition.x, Display(runtime).transform.position.x, "composition includes pointer-anchored zoom positioning");
+
+        store.gameOptionUIManager.IsOpen = true;
+        int calls = glass.ApplyCalls;
+        Frame(runtime);
+        Check(glass.ApplyCalls == calls + 1 && glass.LastPortraitVisible, "blocked observer input still refreshes the glass display");
+        store.gameOptionUIManager.IsOpen = false;
+        store.isShootingMode = true;
+        Frame(runtime);
+        Check(glass.LastPortrait == Display(runtime) && glass.LastPortraitVisible, "shooting early return still composes the retained portrait");
+        source.gameObject.SetActive(false);
+        Frame(runtime);
+        Check(glass.LastPortrait == null && !glass.LastPortraitVisible && glass.LastFloor == floor.Display,
+            "actor hiding clears glass portrait on the same frame while retaining the floor");
+
+        source.gameObject.SetActive(true);
+        source.enabled = false;
+        store.isShootingMode = false;
+        store.isMagnifyingMode = false;
+        Frame(runtime);
+        Check(glass.LastPortrait == Display(runtime) && !glass.LastPortraitVisible, "disabled source remains hidden in the compositor input");
+        source.enabled = true;
+        Frame(runtime);
+        Check(glass.LastPortraitVisible, "a visible actor is available to composition again");
+
+        calls = glass.ApplyCalls;
+        store.isMagnifyingMode = true;
+        PortraitToolbar.FailCreate = true;
+        Frame(runtime);
+        Check(Field<bool>(runtime, "faulted") && Display(runtime) == null, "injected observer failure releases the portrait");
+        Check(glass.ApplyCalls == calls + 1 && glass.LastPortrait == null && glass.LastFloor == floor.Display,
+            "failure cleanup immediately removes stale portrait from glass without removing its floor");
+        PortraitToolbar.FailCreate = false;
+        Frame(runtime);
+        Check(glass.ApplyCalls == calls + 2 && glass.LastPortrait == null && floorCallsAtComposition == floor.ApplyCalls,
+            "faulted portrait editing continues refreshing the independent glass and floor");
+        Check(log.Errors.Count == 1, "faulted frame composition does not repeat the editor diagnostic");
+
+        NewStore();
+        Frame(runtime);
+        var replacement = Field<GlassCounter>(runtime, "glass");
+        Check(glass.Disposed && replacement != glass && replacement.ApplyCalls == 1,
+            "scene rebinding disposes the previous glass and composes only the new instance");
+        Check(replacement.LastFloor == Field<FloorBackdrop>(runtime, "floor").Display && replacement.LastPortrait == Display(runtime),
+            "new scene composition receives only the new scene's floor and portrait");
+        runtime.Shutdown();
+        Frame(runtime);
+        Check(replacement.Disposed && replacement.ApplyCalls == 1, "shutdown prevents further glass composition");
+    }
+
+    private static void TestForceCompatibilitySetting()
+    {
+        ProfilePersistence.Seed = new ProfileStore();
+        PlayerStore.Instance = new PlayerStore { currentClientInstance = new object() };
+        CustomUIManager.Instance = new CustomUIManager();
+        var store = NewStore();
+        NewSource("compatibility-setting");
+        var log = new ModLog();
+        var runtime = new PortraitRuntime();
+        Core.ForceCompatibility = false;
+        runtime.Initialize(log);
+        Frame(runtime);
+        var glass = Field<GlassCounter>(runtime, "glass");
+        Check(!glass.LastForceCompatibility, "ordinary composition passes the disabled compatibility setting");
+        Core.ForceCompatibility = true;
+        Frame(runtime);
+        Check(glass.LastForceCompatibility && Field<GlassCounter>(runtime, "glass") == glass,
+            "live setting changes reach the existing compositor on the next normal frame");
+        Core.ForceCompatibility = false;
+        Frame(runtime);
+        Check(!glass.LastForceCompatibility, "turning compatibility off reaches normal composition without rebinding");
+        Core.ForceCompatibility = true;
+        store.isMagnifyingMode = true;
+        PortraitToolbar.FailCreate = true;
+        int before = glass.ApplyCalls;
+        Frame(runtime);
+        Check(log.Errors.Count == 1 && Field<bool>(runtime, "faulted") && glass.ApplyCalls == before + 1 &&
+            glass.LastPortrait == null && glass.LastForceCompatibility,
+            "exception cleanup forwards current compatibility while clearing the stale portrait");
+        PortraitToolbar.FailCreate = false;
+        Core.ForceCompatibility = false;
+        Frame(runtime);
+        Check(!glass.LastForceCompatibility && glass.ApplyCalls == before + 2,
+            "a faulted editor still forwards later compatibility changes to independent glass rendering");
+        runtime.Shutdown();
+    }
+
+    private static void TestShootingLifecycle()
+    {
+        ProfilePersistence.Seed = new ProfileStore();
+        ProfilePersistence.Seed.Set("shooting-manual", 1.6f, .15f, -.3f);
+        PlayerStore.Instance = new PlayerStore { currentClientInstance = new object() };
+        CustomUIManager.Instance = new CustomUIManager();
+        var store = NewStore();
+        var source = NewSource("shooting-manual");
+        var log = new ModLog();
+        var runtime = new PortraitRuntime();
+        runtime.Initialize(log);
+
+        // Shooting may become active before this runtime has drawn any frame.
+        // It must resolve a saved profile directly, without a prior capture.
+        store.isShootingMode = true;
+        Frame(runtime);
+        var adjusted = Display(runtime);
+        Check(adjusted != null && source.forceRenderingOff, "shooting before first frame binds adjusted portrait directly");
+        Near(adjusted.transform.localScale.x, 1.6f, "first shooting frame uses saved scale");
+        Near(adjusted.transform.localPosition.y, -1.2f, "first shooting frame uses saved vertical placement");
+        Check(Field<PortraitToolbar>(runtime, "toolbar") == null && !runtime.OwnsObserverInput,
+            "shooting never creates editor controls or takes observer input");
+
+        // IdleAnimator writes an absolute local pose every Update. Exercise
+        // repeated writes, not relative nudges, before our LateUpdate runs.
+        for (int i = 0; i < 3; i++)
+        {
+            float bob = (i - 1) * .006f;
+            source.transform.localPosition = new Vector3(.04f, bob, 0f);
+            Frame(runtime);
+            Check(Display(runtime) == adjusted, "native idle writes retain the same private renderer");
+            Near(source.transform.localPosition.y, bob, "shooting fitting never overwrites native absolute idle pose");
+            Near(source.transform.localScale.x, 1f, "shooting fitting never modifies the actor scale");
+            Near(adjusted.transform.localPosition.y, -1.2f, "absolute idle write cannot erase the child fitting offset");
+            Near(adjusted.transform.position.y, bob - 1.2f, "adjusted portrait follows each native idle pose");
+        }
+
+        source.color = new Color(.2f, .25f, .3f, .8f);
+        Frame(runtime);
+        Check(adjusted.color.Equals(source.color), "native shooting wound tint reaches the adjusted portrait");
+        source.enabled = false;
+        Frame(runtime);
+        Check(!adjusted.enabled, "native renderer disable suppresses the private shooting display");
+        source.enabled = true;
+        Frame(runtime);
+        Check(adjusted.enabled, "native renderer re-enable restores the private shooting display");
+
+        store.isShootingMode = false;
+        Frame(runtime);
+        Check(Display(runtime) == adjusted, "survivor exits shooting without destroying or rebinding its portrait");
+        Near(source.transform.localPosition.y, .006f, "survivor exit does not subtract a stale fitting offset from actor position");
+        Near(adjusted.transform.localPosition.y, -1.2f, "survivor exit keeps the fitted position");
+
+        // An observer-to-shot transition closes only editing and camera ownership.
+        store.isMagnifyingMode = true;
+        Frame(runtime);
+        Check(runtime.OwnsObserverInput, "observer owns input before shooting transition");
+        store.isShootingMode = true;
+        Frame(runtime);
+        Check(Field<PortraitToolbar>(runtime, "toolbar") == null && !runtime.OwnsObserverInput,
+            "shooting closes editor even if magnifying flag has not yet cleared");
+        Check(Display(runtime) == adjusted, "observer-to-shoot transition keeps the same adjusted portrait");
+        store.isMagnifyingMode = false;
+        store.isShot = true;
+        source.color = new Color(.1f, .1f, .1f, 1f);
+        Frame(runtime);
+        Check(Display(runtime) == adjusted && adjusted.color.Equals(source.color),
+            "fatal wound frames preserve fitted image and native darkening");
+        source.gameObject.SetActive(false);
+        Check(!adjusted.gameObject.activeInHierarchy, "native actor hide immediately hides its adjusted child");
+        Frame(runtime);
+        Check(Display(runtime) == null && !source.forceRenderingOff,
+            "fatal actor hide releases private display and restores native visibility ownership");
+        Check(adjusted.Destroyed || adjusted.gameObject.Destroyed, "fatal hide disposes only the owned display");
+        store.isShootingMode = false;
+        Frame(runtime);
+        Check(Display(runtime) == null, "body-fall exit never resurrects a hidden customer portrait");
+
+        store.isShot = false;
+        source = NewSource("shooting-unseen");
+        store.isShootingMode = true;
+        Frame(runtime);
+        Near(Display(runtime).transform.localScale.x, 1.4f, "unseen shooting portrait receives automatic fitting");
+        Near(Display(runtime).transform.localPosition.y, -1f, "unseen shooting portrait receives automatic placement");
+        runtime.Shutdown();
+        Near(source.transform.localPosition.y, 0f, "shutdown never changes the original actor pose");
+        Check(!source.forceRenderingOff && log.Errors.Count == 0, "shooting lifecycle cleans visibility without runtime errors");
     }
 
     private static void TestAutomaticDefaults()
@@ -326,6 +544,10 @@ internal static class RuntimeTests
         Near(Display(runtime).transform.localScale.x,1f,"unavailable geometry keeps native presentation until ready");
         Near(Field<PortraitToolbar>(runtime,"toolbar").ShownScale,1f,"toolbar starts at native scale while geometry is unavailable");
         Check(!Field<bool>(runtime,"faulted"),"automatic-fit boundary failure does not disable portrait editing");
+        Check(log.Warnings.Count==1 && log.Warnings[0].ToString().Contains("controlled placement failure"),
+            "automatic placement fallback records its cause once");
+        Frame(runtime);
+        Check(log.Warnings.Count==1,"repeated automatic placement fallback does not flood the log");
         PortraitAutoPlacement.Fail=false;
         Frame(runtime);
         Near(Display(runtime).transform.localScale.x,1.4f,"late geometry readiness applies defaults without user action");
@@ -335,6 +557,7 @@ internal static class RuntimeTests
         Near(Display(runtime).transform.localScale.x,1f,"incompatible replacement after automatic placement returns to native scale");
         Near(Display(runtime).transform.localPosition.y,0f,"incompatible replacement clears only the computed automatic offset");
         Near(Field<PortraitToolbar>(runtime,"toolbar").ShownScale,1f,"toolbar follows automatic fallback after replacement");
+        Check(log.Warnings.Count==2,"a later placement regression is logged after recovery");
         PortraitAutoPlacement.Fail=false;
         Frame(runtime);
         Near(Display(runtime).transform.localScale.x,1.4f,"compatible replacement restores automatic placement without user action");
@@ -342,5 +565,745 @@ internal static class RuntimeTests
         Check(Field<StoreArtGeometry>(runtime,"storeGeometry").Clears==2,"shared scene geometry cache clears on scene bind and shutdown");
         Check(!source.forceRenderingOff,"automatic display is released on shutdown");
         Check(log.Errors.Count==0,"automatic lifecycle scenarios produced no runtime exceptions");
+    }
+
+    private static void TestAutomaticSettings()
+    {
+        ProfilePersistence.Seed = new ProfileStore();
+        ProfilePersistence.Seed.Set("settings-manual", 1.7f, .12f, -.3f);
+        PlayerStore.Instance = new PlayerStore { currentClientInstance = new object() };
+        CustomUIManager.Instance = new CustomUIManager();
+        var store = NewStore();
+        var source = NewSource("settings-auto");
+        var initialSprite = source.sprite;
+        var log = new ModLog();
+        var runtime = new PortraitRuntime();
+        try
+        {
+            Core.AutomaticScale = 1.25f;
+            Core.AutomaticOffsetX = .1f;
+            Core.AutomaticOffsetY = -.15f;
+            runtime.Initialize(log);
+            Frame(runtime);
+            var data = Field<ProfilePersistence>(runtime, "persistence");
+            string records = data.Store.ToJson();
+            Shown(runtime, 1.25f, .1f, -.4f, "automatic settings add normalized offsets to the fitted baseline at the configured scale");
+            store.isMagnifyingMode = true;
+            Frame(runtime);
+            var sameDisplay = Display(runtime);
+            Core.AutomaticScale = 1.6f;
+            Core.AutomaticOffsetX = -.05f;
+            Core.AutomaticOffsetY = .1f;
+            Frame(runtime);
+            Check(Display(runtime) == sameDisplay, "automatic setting changes update the existing portrait without rebinding");
+            Shown(runtime, 1.6f, -.05f, -.15f, "automatic size and position update on the next frame");
+            Near(Field<PortraitToolbar>(runtime, "toolbar").ShownScale, 1.6f, "toolbar follows a changed automatic scale");
+            Check(data.Store.ToJson() == records && !data.Dirty, "automatic settings do not create or rewrite image profiles");
+            source.sprite = new Sprite { name = "settings-new", bounds = initialSprite.bounds };
+            Frame(runtime);
+            Shown(runtime, 1.6f, -.05f, -.15f, "future automatic images use the current settings");
+            source.sprite = initialSprite;
+            Frame(runtime);
+            Shown(runtime, 1.6f, -.05f, -.15f, "reused automatic images do not retain obsolete settings");
+            source.sprite = new Sprite { name = "settings-manual", bounds = initialSprite.bounds };
+            Frame(runtime);
+            Shown(runtime, 1.7f, .12f, -.3f, "existing manual scale and offsets take priority over automatic settings");
+            Field<PortraitToolbar>(runtime, "toolbar").Reset();
+            Shown(runtime, 1.6f, -.05f, -.15f, "restore automatic selects current configured parameters rather than fixed 140 percent");
+            Core.AutomaticScale = 1.1f;
+            Core.AutomaticOffsetX = .2f;
+            Core.AutomaticOffsetY = -.2f;
+            Frame(runtime);
+            Shown(runtime, 1.1f, .2f, -.45f, "a restored automatic image continues following later setting changes");
+            Field<PortraitToolbar>(runtime, "toolbar").OriginalSize();
+            Core.AutomaticScale = 1.9f;
+            Frame(runtime);
+            Shown(runtime, 1f, 0f, -.25f, "original-size action remains an explicit fitted 100 percent choice independent of automatic settings");
+            source.sprite = new Sprite { name = "settings-waiting", bounds = initialSprite.bounds };
+            PortraitAutoPlacement.Fail = true;
+            Frame(runtime);
+            Shown(runtime, 1f, 0f, 0f, "failed geometry uses an unmodified image without configured offsets");
+            Core.AutomaticScale = 1.25f;
+            PortraitAutoPlacement.Fail = false;
+            Frame(runtime);
+            Shown(runtime, 1.25f, .2f, -.45f, "geometry recovery uses the latest automatic scale and position settings");
+        }
+        finally
+        {
+            runtime.Shutdown();
+            ResetAutomaticSettings();
+            PortraitAutoPlacement.Fail = false;
+        }
+        Check(log.Errors.Count == 0, "automatic-settings lifecycle completes without runtime errors");
+    }
+
+    private static void TestApplyToModAndReload()
+    {
+        ProfilePersistence.Seed = new ProfileStore();
+        ProfilePersistence.Seed.Set("bulk-current", 1.7f, .12f, -.3f);
+        ProfilePersistence.Seed.Set("old-hash-image", .8f, -.2f, .1f);
+        ProfilePersistence.Seed.Set("other-mod-image", 1.1f, .2f, -.1f);
+        PlayerStore.Instance = new PlayerStore { currentClientInstance = new object() };
+        CustomUIManager.Instance = new CustomUIManager();
+        var store = NewStore();
+        var source = NewSource("bulk-current");
+        var initial = source.sprite;
+        var old = OwnedSprite("old-hash-image", "mod-a", "Mod A", 4f, 8f);
+        var other = OwnedSprite("other-mod-image", "mod-b", "Mod B");
+        SpriteIdentity.Owners[initial] = ("mod-a", "Mod A");
+        var log = new ModLog();
+        var runtime = new PortraitRuntime();
+        try
+        {
+            runtime.Initialize(log);
+            store.isMagnifyingMode = true;
+            Frame(runtime);
+            var data = Field<ProfilePersistence>(runtime, "persistence");
+            var toolbar = Field<PortraitToolbar>(runtime, "toolbar");
+            Check(toolbar.ModName == "Mod A", "toolbar identifies the actual current illustration owner");
+            toolbar.ApplyToMod();
+            Check(toolbar.AppliedCalls == 1 && toolbar.LastAppliedMod == "Mod A", "third toolbar button applies and reports the current mod");
+            Core.AutomaticScale = 2.2f;
+            Core.AutomaticOffsetX = -.4f;
+            Core.AutomaticOffsetY = .3f;
+            Frame(runtime);
+            Shown(runtime, 1.7f, .12f, -.3f, "mod-wide presentation remains fixed when automatic settings change");
+            source.sprite = old;
+            Frame(runtime);
+            Shown(runtime, 1.7f, .12f, -.3f, "batch preset overrides an older manual hash profile even before that image was displayed");
+            Near(Display(runtime).transform.localPosition.x, .48f, "batch uses normalized absolute offsets on a different-sized canvas");
+            Near(Display(runtime).transform.localPosition.y, -2.4f, "batch does not add each image's automatic placement baseline");
+            var future = OwnedSprite("future-mod-a", "mod-a", "Mod A");
+            source.sprite = future;
+            Frame(runtime);
+            Shown(runtime, 1.7f, .12f, -.3f, "a future image from the same mod inherits the batch preset");
+            Call(runtime, "ChangeProfile", 1.05f, .08f, -.1f);
+            Frame(runtime);
+            Shown(runtime, 1.05f, .08f, -.1f, "an image created after batching can still acquire a newer manual exception");
+            source.sprite = other;
+            Frame(runtime);
+            Shown(runtime, 1.1f, .2f, -.1f, "batch application leaves a different mod's manual preference unchanged");
+            source.sprite = old;
+            Frame(runtime);
+            Call(runtime, "ChangeProfile", .9f, -.1f, -.2f);
+            Frame(runtime);
+            Shown(runtime, .9f, -.1f, -.2f, "a newer single-image manual adjustment overrides an older batch preset");
+            Field<PortraitToolbar>(runtime, "toolbar").Reset();
+            Shown(runtime, 2.2f, -.4f, .05f, "restore automatic makes only this image follow current settings instead of the mod preset");
+            source.sprite = initial;
+            Frame(runtime);
+            Shown(runtime, 1.7f, .12f, -.3f, "resetting one image does not reset the mod-wide preset for others");
+            Call(runtime, "ChangeProfile", 1.3f, -.05f, -.4f);
+            Field<PortraitToolbar>(runtime, "toolbar").ApplyToMod();
+            source.sprite = old;
+            Frame(runtime);
+            Shown(runtime, 1.3f, -.05f, -.4f, "a later batch application overrides the prior single-image automatic exception");
+            source.sprite = future;
+            Frame(runtime);
+            Shown(runtime, 1.3f, -.05f, -.4f, "a later batch also overrides manual exceptions created after the previous batch");
+            source.sprite = other;
+            Frame(runtime);
+            Shown(runtime, 1.1f, .2f, -.1f, "repeated batch application still preserves other mod preferences");
+            source.sprite = old;
+            Frame(runtime);
+            Field<PortraitToolbar>(runtime, "toolbar").Reset();
+            string saved = data.Store.ToJson();
+            runtime.Shutdown();
+            ProfilePersistence.Seed = new ProfileStore();
+            Check(ProfilePersistence.Seed.LoadJson(saved), "batch presets and later single-image choices can reload for a new runtime");
+            runtime = new PortraitRuntime();
+            runtime.Initialize(log);
+            Frame(runtime);
+            Shown(runtime, 2.2f, -.4f, .05f, "a newer automatic exception to a batch survives restarting the runtime");
+            source.sprite = OwnedSprite("future-after-reload", "mod-a", "Mod A");
+            Frame(runtime);
+            Shown(runtime, 1.3f, -.05f, -.4f, "the persisted mod preset applies to future images after restart");
+            toolbar = Field<PortraitToolbar>(runtime, "toolbar");
+            toolbar.ApplyToMod();
+            Check(toolbar.ShowingAppliedFeedback, "successful batch application shows its completion feedback");
+            Call(runtime, "ChangeProfile", 1.8f, .1f, -.2f);
+            Check(!toolbar.ShowingAppliedFeedback && toolbar.ModName == "Mod A", "a later single-image adjustment clears stale all-images completion feedback");
+            toolbar.ApplyToMod();
+            toolbar.OriginalSize();
+            Check(!toolbar.ShowingAppliedFeedback && toolbar.ModName == "Mod A", "single-image original size clears stale all-images completion feedback");
+            toolbar.ApplyToMod();
+            toolbar.Reset();
+            Check(!toolbar.ShowingAppliedFeedback && toolbar.ModName == "Mod A", "single-image automatic reset clears stale all-images completion feedback");
+        }
+        finally
+        {
+            runtime.Shutdown();
+            ResetAutomaticSettings();
+        }
+        Check(log.Errors.Count == 0, "mod batch and reload lifecycle completes without runtime errors");
+    }
+
+    private static void TestModOwnershipAndGeometry()
+    {
+        ProfilePersistence.Seed = new ProfileStore();
+        ProfilePersistence.Seed.ApplyToMod("late-mod", 1.75f, .1f, -.35f);
+        PlayerStore.Instance = new PlayerStore { currentClientInstance = new object() };
+        CustomUIManager.Instance = new CustomUIManager();
+        var store = NewStore();
+        var source = NewSource("late-owner");
+        var log = new ModLog();
+        var runtime = new PortraitRuntime();
+        IDisposable lease = null;
+        try
+        {
+            runtime.Initialize(log);
+            store.isMagnifyingMode = true;
+            Frame(runtime);
+            var data = Field<ProfilePersistence>(runtime, "persistence");
+            var toolbar = Field<PortraitToolbar>(runtime, "toolbar");
+            string before = data.Store.ToJson();
+            toolbar.ApplyToMod();
+            Check(toolbar.ModName == null && toolbar.UnavailableCalls == 1 && data.Store.ToJson() == before && !data.Dirty,
+                "unknown or ambiguous ownership refuses batch application without writing preferences");
+            SpriteIdentity.Owners[source.sprite] = ("late-mod", "Late Mod");
+            Time.unscaledTime += 1.1f;
+            Frame(runtime);
+            Check(toolbar.ModName == "Late Mod", "late registration updates current ownership without changing the sprite");
+            Shown(runtime, 1.75f, .1f, -.35f, "periodic ownership discovery immediately adopts the newly identified mod's preset");
+            Near(toolbar.ShownScale, 1.75f, "periodic ownership discovery updates the toolbar to the adopted mod preset's scale");
+            int ownerQueries = SpriteIdentity.OwnerQueries;
+            for (int i = 0; i < 3; i++) Frame(runtime);
+            Check(SpriteIdentity.OwnerQueries == ownerQueries, "steady ownership discovery is throttled rather than scanning registered assets every frame");
+            toolbar.ApplyToMod();
+            Check(toolbar.AppliedCalls == 1, "a now-known owner can be applied after periodic refresh");
+            data.Store.ApplyToMod("replacement-mod", 1.9f, -.2f, -.4f);
+            data.Flush();
+            before = data.Store.ToJson();
+            int unavailable = toolbar.UnavailableCalls;
+            SpriteIdentity.Owners[source.sprite] = ("replacement-mod", "Replacement Mod");
+            toolbar.ApplyToMod();
+            Check(toolbar.ModName == "Replacement Mod" && toolbar.UnavailableCalls == unavailable + 1 &&
+                toolbar.AppliedCalls == 1 && data.Store.ToJson() == before && !data.Dirty,
+                "click-time owner changes refresh presentation and require another click without applying stale values");
+            Shown(runtime, 1.9f, -.2f, -.4f, "changed owner immediately resolves that mod's existing preset");
+            Near(toolbar.ShownScale, 1.9f, "click-time ownership changes update the toolbar to the replacement mod's preset scale");
+            toolbar.ApplyToMod();
+            Check(toolbar.AppliedCalls == 2 && toolbar.LastAppliedMod == "Replacement Mod", "retry after an owner change applies the refreshed owner and display");
+            SpriteIdentity.Owners.Remove(source.sprite);
+            Time.unscaledTime += 1.1f;
+            Frame(runtime);
+            Check(toolbar.ModName == null, "periodic refresh also revokes an ownership mapping that disappears");
+            Shown(runtime, 1.4f, 0f, -.25f, "lost ownership stops borrowing the previous mod's preset");
+
+            source.sprite = OwnedSprite("geometry-owner", "geometry-mod", "Geometry Mod");
+            PortraitAutoPlacement.Fail = true;
+            Frame(runtime);
+            toolbar = Field<PortraitToolbar>(runtime, "toolbar");
+            before = data.Store.ToJson();
+            toolbar.ApplyToMod();
+            Check(toolbar.UnavailableCalls == 1 && data.Store.ToJson() == before,
+                "automatic geometry fallback cannot be copied into a mod-wide 100 percent preset");
+            Shown(runtime, 1f, 0f, 0f, "rejected fallback batch leaves the safe original presentation");
+            PortraitAutoPlacement.Fail = false;
+            Frame(runtime);
+            toolbar.ApplyToMod();
+            PortraitAutoPlacement.Fail = true;
+            Frame(runtime);
+            Shown(runtime, 1.4f, 0f, -.25f, "an existing absolute batch preset does not require automatic geometry");
+            int applied = toolbar.AppliedCalls;
+            toolbar.ApplyToMod();
+            Check(toolbar.AppliedCalls == applied + 1, "an existing batch can be copied while automatic geometry is unavailable");
+            Call(runtime, "ChangeProfile", 1.6f, .1f, -.4f);
+            toolbar.ApplyToMod();
+            Check(toolbar.AppliedCalls == applied + 2, "a genuine manual presentation can be batched without automatic geometry");
+            PortraitAutoPlacement.Fail = false;
+
+            var native = OwnedSprite("extension-original", "native-art", "Native Art");
+            source.sprite = native;
+            Frame(runtime);
+            var replacement = OwnedSprite("extension-replacement", "extension-art", "Extension Art", 2f, 6f);
+            lease = PortraitExtensions.Register(new TestExtension { Image = replacement });
+            Frame(runtime);
+            toolbar = Field<PortraitToolbar>(runtime, "toolbar");
+            Check(toolbar.ModName == "Extension Art", "batch ownership follows the actually presented extension sprite rather than its original source");
+            Call(runtime, "ChangeProfile", 1.8f, -.12f, -.3f);
+            toolbar.ApplyToMod();
+            Check(data.Store.TryResolve("unseen-extension-art", "extension-art", out PortraitProfile appliedProfile) &&
+                Math.Abs(appliedProfile.Scale - 1.8f) < .0001f && !data.Store.TryResolve("unseen-native-art", "native-art", out _),
+                "extension batch affects only the displayed artwork's mod");
+            lease.Dispose();
+            lease = null;
+            Frame(runtime);
+            Shown(runtime, 1.4f, 0f, -.25f, "unregistering an extension leaves the original mod on its untouched automatic settings");
+        }
+        finally
+        {
+            lease?.Dispose();
+            runtime.Shutdown();
+            PortraitAutoPlacement.Fail = false;
+        }
+        Check(log.Errors.Count == 0, "ownership and geometry safeguards complete without runtime errors");
+    }
+
+    private static void TestContentRecoveredOwnerAndBulk()
+    {
+        SpriteIdentity.Owners.Clear();
+        ProfilePersistence.Seed = new ProfileStore();
+        PlayerStore.Instance = new PlayerStore { currentClientInstance = new object() };
+        CustomUIManager.Instance = new CustomUIManager();
+        var store = NewStore();
+        var source = NewSource("content-clone-start");
+        var registered = OwnedSprite("registered-original", "content-mod", "Content Mod");
+        registered.ContentSignature = "sha256:portrait-content";
+        var replacement = new Sprite
+        {
+            name = "runtime-clone",
+            bounds = new Bounds(Vector3.zero, new Vector3(2f, 4f, 0f)),
+            ContentSignature = registered.ContentSignature
+        };
+        SpriteIdentity.Owners[registered] = ("content-mod", "Content Mod");
+        var runtime = new PortraitRuntime();
+        var log = new ModLog();
+        try
+        {
+            runtime.Initialize(log);
+            store.isMagnifyingMode = true;
+            Frame(runtime);
+            source.sprite = replacement;
+            Frame(runtime);
+            var data = Field<ProfilePersistence>(runtime, "persistence");
+            var toolbar = Field<PortraitToolbar>(runtime, "toolbar");
+            Check(!object.ReferenceEquals(registered, replacement) &&
+                !object.ReferenceEquals(registered.texture, replacement.texture),
+                "content recovery covers a new Sprite and cloned Texture rather than reference aliases");
+            Check(toolbar.ModName == "Content Mod", "unique registered content hash recovers the actual source mod in the runtime");
+            Call(runtime, "ChangeProfile", 1.65f, .15f, -.2f);
+            toolbar.ApplyToMod();
+            Check(toolbar.AppliedCalls == 1 && data.Store.TryGetModProfile("content-mod", out PortraitProfile modProfile) &&
+                Math.Abs(modProfile.Scale - 1.65f) < .0001f && Math.Abs(modProfile.OffsetX - .15f) < .0001f &&
+                Math.Abs(modProfile.OffsetY + .2f) < .0001f,
+                "a content-recovered owner can save the current presentation as a mod-wide profile");
+            data.Flush();
+
+            var collisionOne = OwnedSprite("registered-collision-one", "collision-a", "Collision A");
+            var collisionTwo = OwnedSprite("registered-collision-two", "collision-b", "Collision B");
+            collisionOne.ContentSignature = collisionTwo.ContentSignature = "sha256:shared-content";
+            SpriteIdentity.Owners[collisionOne] = ("collision-a", "Collision A");
+            SpriteIdentity.Owners[collisionTwo] = ("collision-b", "Collision B");
+            source.sprite = new Sprite
+            {
+                name = "shared-content-clone",
+                bounds = new Bounds(Vector3.zero, new Vector3(2f, 4f, 0f)),
+                ContentSignature = collisionOne.ContentSignature
+            };
+            Frame(runtime);
+            toolbar = Field<PortraitToolbar>(runtime, "toolbar");
+            string before = data.Store.ToJson();
+            int unavailable = toolbar.UnavailableCalls;
+            toolbar.ApplyToMod();
+            Check(toolbar.ModName == null,
+                "identical content registered to different mods remains ambiguous in the toolbar (" + toolbar.ModName + ")");
+            Check(toolbar.UnavailableCalls == unavailable + 1,
+                "ambiguous content refuses bulk application with feedback");
+            Check(data.Store.ToJson() == before && !data.Dirty,
+                "ambiguous content refuses bulk application without modifying preferences");
+
+            string[] changedContent = { "sha256:transformed-content", "sha256:cropped-content", "sha256:recolored-content" };
+            string[] changes = { "transform", "crop", "pixel color" };
+            for (int i = 0; i < changedContent.Length; i++)
+            {
+                source.sprite = new Sprite
+                {
+                    name = "changed-content-" + changes[i],
+                    bounds = new Bounds(Vector3.zero, new Vector3(2f, 4f, 0f)),
+                    ContentSignature = changedContent[i]
+                };
+                Frame(runtime);
+                toolbar = Field<PortraitToolbar>(runtime, "toolbar");
+                Check(toolbar.ModName == null, changes[i] + " content no longer matches a registered source texture");
+                before = data.Store.ToJson();
+                unavailable = toolbar.UnavailableCalls;
+                toolbar.ApplyToMod();
+                Check(toolbar.UnavailableCalls == unavailable + 1 && data.Store.ToJson() == before && !data.Dirty,
+                    changes[i] + " content cannot inherit a source owner or write a mod-wide profile");
+            }
+        }
+        finally
+        {
+            runtime.Shutdown();
+            SpriteIdentity.Owners.Clear();
+        }
+        Check(log.Errors.Count == 0, "content owner recovery lifecycle completes without runtime errors");
+    }
+
+    private static Sprite OwnedSprite(string key, string modId, string modName, float width=2f, float height=4f)
+    {
+        var sprite = new Sprite { name=key, bounds=new Bounds(Vector3.zero,new Vector3(width,height,0)) };
+        SpriteIdentity.Owners[sprite] = (modId,modName);
+        return sprite;
+    }
+
+    private static void ResetAutomaticSettings()
+    {
+        Core.AutomaticScale=1.4f;
+        Core.AutomaticOffsetX=Core.AutomaticOffsetY=0f;
+    }
+
+    private static void Shown(PortraitRuntime runtime, float scale, float x, float y, string message)
+    {
+        var display = Display(runtime);
+        Check(display != null && Math.Abs(display.transform.localScale.x-scale)<.0001f &&
+            Math.Abs(display.transform.localPosition.x/display.sprite.bounds.size.x-x)<.0001f &&
+            Math.Abs(display.transform.localPosition.y/display.sprite.bounds.size.y-y)<.0001f,
+            message + " (actual " + (display == null ? "null" : display.transform.localScale.x + "," +
+            display.transform.localPosition.x/display.sprite.bounds.size.x + "," +
+            display.transform.localPosition.y/display.sprite.bounds.size.y) + ")");
+    }
+
+    private static void TestExtensions()
+    {
+        ProfilePersistence.Seed=new ProfileStore();
+        ProfilePersistence.Seed.Set("original",1.2f,.1f,-.2f);
+        PlayerStore.Instance=new PlayerStore { currentClientInstance=new object() };
+        CustomUIManager.Instance=new CustomUIManager();
+        StoreUIManager store=NewStore();
+        SpriteRenderer source=NewSource("original");
+        var nativeSprite=source.sprite;
+        var camera=store.shootingCamera.GetComponent<Camera>();
+        camera.transform.position=new Vector3(0f,1.21f,-10f);
+        var log=new ModLog();
+        var runtime=new PortraitRuntime(); runtime.Initialize(log);
+        Frame(runtime);
+        Near(Display(runtime).transform.localScale.x,1.2f,"base manual profile loads before optional extension");
+        Check(!runtime.OwnsObserverFraming(store),"base mode never intercepts native camera framing");
+
+        var expanded=new Sprite {name="expanded",bounds=new Bounds(new Vector3(0,-1,0),new Vector3(2,6,0))};
+        var provider=new TestExtension {Image=expanded};
+        IDisposable lease=PortraitExtensions.Register(provider);
+        Frame(runtime);
+        Check(Display(runtime).sprite==expanded && source.sprite==nativeSprite,"extension changes only the private presented sprite");
+        Near(Display(runtime).transform.localScale.x,1.4f,"extension gets independent automatic defaults rather than the base manual choice");
+        Near(Display(runtime).transform.localPosition.y,-3f,"extension offset is normalized to its own six-unit canvas");
+        Check(PortraitAutoPlacement.LastSprite==expanded,"runtime passes only the effective image into the base placement policy");
+        var data=Field<ProfilePersistence>(runtime,"persistence");
+        Check(data.Store.Count==1 && !data.Dirty,"entering an extension does not write defaults or overwrite base preferences");
+        string extendedKey=Field<string>(runtime,"imageKey");
+        Check(extendedKey!="original" && extendedKey.Contains("glass_window"),"extension preferences use an explicit independent scope");
+        Check(!runtime.OwnsObserverFraming(store),"normal trading uses extension image without taking camera ownership");
+
+        store.isMagnifyingMode=true;
+        int beforeFrame=LetterboxManager.SizeWrites;
+        Frame(runtime);
+        Check(runtime.OwnsObserverFraming(store),"extension observer owns only the active store camera path");
+        Near(camera.IntendedSize,1.62f,"extension observer includes the deeper glass-window bottom");
+        Near(camera.transform.position.y,1.08f,"extension observer shifts frame down to include legs");
+        Near(camera.transform.position.z,-10f,"extension framing preserves camera depth");
+        Check(LetterboxManager.SizeWrites==beforeFrame+1,"observer frame is applied once at session entry");
+        Frame(runtime);
+        Check(LetterboxManager.SizeWrites==beforeFrame+1,"steady frames do not repeatedly write camera size");
+        Check(!runtime.OwnsObserverFraming(new StoreUIManager()),"camera prefix never intercepts an unrelated store instance");
+
+        Call(runtime,"ChangeProfile",1.6f,.2f,-.3f);
+        Near(data.Store.Get("original").Scale,1.2f,"extension edits preserve the base profile");
+        Near(data.Store.Get(extendedKey).Scale,1.6f,"extension edit is saved in its own profile");
+        KeyBindHelper.SecondaryDown=true;
+        Frame(runtime);
+        Check(!runtime.OwnsObserverFraming(store),"asynchronous exit immediately releases extension camera ownership");
+        Near(camera.IntendedSize,1.35f,"exit restores the native intended orthographic size");
+        Near(camera.transform.position.y,1.21f,"exit restores the original observer position");
+        Near(Display(runtime).transform.localScale.x,1.6f,"extension edit remains displayed while exit animation is pending");
+        store.isMagnifyingMode=false;
+        Frame(runtime);
+        Near(Display(runtime).transform.localScale.x,1.6f,"extension edit remains displayed in normal trading");
+
+        store.isMagnifyingMode=true;
+        Frame(runtime);
+        lease.Dispose();
+        Check(!runtime.OwnsObserverFraming(store),"unregistering releases camera interception immediately before the next frame");
+        Frame(runtime);
+        Check(Display(runtime).sprite==nativeSprite,"unregistering restores the original displayed image");
+        Near(Display(runtime).transform.localScale.x,1.2f,"unregistering restores the untouched base manual choice");
+        Near(camera.IntendedSize,1.35f,"unregistering during observer restores intended size");
+        Near(camera.transform.position.y,1.21f,"unregistering during observer restores position");
+
+        IDisposable nextLease=PortraitExtensions.Register(provider);
+        lease.Dispose();
+        Check(ReferenceEquals(PortraitExtensions.Current,provider),"disposing a stale lease cannot remove a newer registration");
+        Frame(runtime);
+        Near(Display(runtime).transform.localScale.x,1.6f,"re-enabling the same extension restores its separate manual choice");
+        Call(runtime,"ResetCurrent");
+        PortraitProfile ignored;
+        Check(!data.Store.TryGet(extendedKey,out ignored),"restore automatic removes only the extension override");
+        Near(data.Store.Get("original").Scale,1.2f,"extension reset leaves base preference intact");
+        Call(runtime,"UseOriginalSize");
+        Near(Display(runtime).transform.localScale.x,1f,"original-size button also works for extension presentations");
+        Near(Display(runtime).transform.localPosition.y,-3f,"original-size button forwards extension safe cutoff policy");
+
+        provider.Ready=false;
+        Frame(runtime);
+        Check(!runtime.OwnsObserverFraming(store) && Display(runtime).sprite==nativeSprite,"unready layout safely returns camera and display to the base mode");
+        provider.Ready=true;
+        Frame(runtime);
+        Near(Display(runtime).transform.localScale.x,1f,"late extension recovery retains its manual 100 percent choice");
+        provider.Throw=true;
+        Frame(runtime);
+        Frame(runtime);
+        Check(!Field<bool>(runtime,"faulted") && log.Errors.Count==0,"provider exception does not permanently disable the base runtime");
+        Check(log.Warnings.Count==1,"repeated provider errors emit one warning until recovery");
+        Check(!runtime.OwnsObserverFraming(store) && Display(runtime).sprite==nativeSprite,"provider exception restores base camera and source presentation");
+        provider.Throw=false;
+        Frame(runtime);
+        Check(runtime.OwnsObserverFraming(store),"provider can recover after an exception without restart");
+
+        camera.enabled=false;
+        Frame(runtime);
+        Check(!runtime.OwnsObserverFraming(store) && !Field<bool>(runtime,"session"),"disabled observer camera releases extension session until usable again");
+        Near(camera.IntendedSize,1.35f,"temporarily unavailable observer camera has its owned size restored");
+        camera.enabled=true;
+        Frame(runtime);
+        Check(runtime.OwnsObserverFraming(store),"re-enabled observer camera resumes extension framing without user action");
+        var previousCamera=camera;
+        store.shootingCamera=new GameObject("replacementObserver");
+        camera=store.shootingCamera.AddComponent<Camera>();
+        camera.transform.position=new Vector3(0f,1.21f,-10f);
+        Frame(runtime);
+        Near(previousCamera.IntendedSize,1.35f,"replacing the observer camera restores the previous owned camera");
+        Check(runtime.OwnsObserverFraming(store) && Field<Camera>(runtime,"viewCamera")==camera,
+            "replacing the observer camera rebinds input and framing to the new camera");
+
+        camera.transform.position=new Vector3(7f,8f,-10f);
+        camera.IntendedSize=2.5f;
+        nextLease.Dispose();
+        Frame(runtime);
+        Near(camera.transform.position.y,8f,"cleanup does not overwrite a newer external camera pose");
+        Near(camera.IntendedSize,2.5f,"cleanup does not overwrite a newer external intended size");
+
+        nextLease=PortraitExtensions.Register(provider);
+        provider.Variant="another-art";
+        Frame(runtime);
+        Near(Display(runtime).transform.localScale.x,1.4f,"a distinct presentation variant has separate automatic defaults");
+        runtime.Shutdown();
+        nextLease.Dispose();
+        Check(!source.forceRenderingOff && !runtime.OwnsObserverFraming(store),"shutdown releases extension display and camera ownership");
+        Check(log.Errors.Count==0,"extension lifecycle produced no runtime exceptions");
+
+        bool rejected=false;
+        try { PortraitExtensions.Register(new TestExtension {Identity=""}); } catch(ArgumentException) {rejected=true;}
+        Check(rejected && PortraitExtensions.Current==null,"invalid registration cannot occupy the extension slot");
+        var first=PortraitExtensions.Register(new TestExtension());
+        rejected=false;
+        try { PortraitExtensions.Register(new TestExtension {Identity="other"}); } catch(InvalidOperationException) {rejected=true;}
+        Check(rejected,"a second extension cannot silently steal an owned presentation slot");
+        first.Dispose();
+    }
+
+    private static void TestVisualAccess()
+    {
+        ProfilePersistence.Seed=new ProfileStore();
+        var store=NewStore();
+        var source=NewSource("access-original");
+        var log=new ModLog();
+        var runtime=new GameObject("runtime").AddComponent<PortraitRuntime>();
+        runtime.Initialize(log);
+        SpriteRenderer borrowed;
+        Check(!PortraitExtensions.TryGetCurrentDisplay(out borrowed) && borrowed == null,
+            "current portrait is unavailable before the runtime binds a customer");
+        Check(!PortraitExtensions.TryGetFloor("glass_window",out borrowed),
+            "floor is unavailable before runtime scene binding");
+        Check(!PortraitExtensions.TryGetDisplay("glass_window",out borrowed) && borrowed==null,
+            "unregistered callers cannot borrow a portrait");
+        Frame(runtime);
+        Check(PortraitExtensions.TryGetCurrentDisplay(out borrowed) && borrowed == Display(runtime),
+            "the effective portrait can be read in base mode without a registered extension");
+        Check(!PortraitExtensions.TryGetDisplay("glass_window", out borrowed),
+            "the legacy extension-scoped API remains unavailable without a registered extension");
+        var provider=new TestExtension {Image=source.sprite};
+        var lease=PortraitExtensions.Register(provider);
+        Check(!PortraitExtensions.TryGetDisplay("glass_window",out borrowed),
+            "an extension cannot read the base portrait before its presentation is applied");
+        Frame(runtime);
+        Check(PortraitExtensions.TryGetDisplay("glass_window",out borrowed) && borrowed==Display(runtime),
+            "registered extension borrows the adjusted private renderer in normal trading");
+        Check(PortraitExtensions.TryGetCurrentDisplay(out borrowed) && borrowed == Display(runtime),
+            "the independent API returns the same effective renderer while GlassWindow owns presentation");
+        Check(!PortraitExtensions.TryGetDisplay("other",out borrowed) && borrowed==null,
+            "another extension ID cannot read the owned portrait");
+        Check(PortraitExtensions.TryGetFloor("glass_window",out borrowed) && borrowed==Field<FloorBackdrop>(runtime,"floor").Display,
+            "extension borrows the base supplemental floor");
+        Check(PortraitExtensions.TryGetNativeFloor("glass_window",out borrowed) && borrowed==Field<FloorBackdrop>(runtime,"floor").NativeFloor,
+            "extension borrows the native floor for composition");
+        source.enabled=false;
+        Check(!PortraitExtensions.TryGetDisplay("glass_window",out borrowed),"source disabled between frames immediately hides borrowed portrait");
+        Check(!PortraitExtensions.TryGetCurrentDisplay(out borrowed),
+            "current portrait access rejects a disabled source renderer");
+        source.enabled=true;
+        source.forceRenderingOff=false;
+        Check(!PortraitExtensions.TryGetDisplay("glass_window",out borrowed),"lost private-rendering ownership denies portrait access");
+        Check(!PortraitExtensions.TryGetCurrentDisplay(out borrowed),
+            "current portrait access rejects lost source-rendering ownership");
+        source.forceRenderingOff=true;
+        Display(runtime).forceRenderingOff=true;
+        Check(!PortraitExtensions.TryGetDisplay("glass_window",out borrowed),"externally hidden private display is not resurrected by composition");
+        Check(!PortraitExtensions.TryGetCurrentDisplay(out borrowed),
+            "current portrait access rejects a hidden private display");
+        Display(runtime).forceRenderingOff=false;
+        Display(runtime).enabled=false;
+        Check(!PortraitExtensions.TryGetDisplay("glass_window",out borrowed) &&
+            !PortraitExtensions.TryGetCurrentDisplay(out borrowed),
+            "both portrait APIs reject a disabled private renderer before the next update");
+        Display(runtime).enabled=true;
+        Display(runtime).gameObject.SetActive(false);
+        Check(!PortraitExtensions.TryGetDisplay("glass_window",out borrowed) &&
+            !PortraitExtensions.TryGetCurrentDisplay(out borrowed),
+            "both portrait APIs reject an inactive private renderer before the next update");
+        Display(runtime).gameObject.SetActive(true);
+        store.isShootingMode=true;
+        Check(PortraitExtensions.TryGetDisplay("glass_window",out borrowed) && borrowed==Display(runtime),
+            "shooting keeps the adjusted portrait available to the fixed window");
+        Check(PortraitExtensions.TryGetCurrentDisplay(out borrowed) && borrowed==Display(runtime),
+            "current portrait remains available during shooting");
+        Check(PortraitExtensions.TryGetFloor("glass_window",out borrowed),"fixed window retains floor during shooting");
+        store.isShot=true;
+        source.color=new Color(.2f,.2f,.25f,1f);
+        Frame(runtime);
+        Check(PortraitExtensions.TryGetDisplay("glass_window",out borrowed) && borrowed.color.Equals(source.color),
+            "wound frames expose the same tinted adjusted portrait to the fixed window");
+        Check(PortraitExtensions.TryGetCurrentDisplay(out borrowed) && borrowed==Display(runtime),
+            "current portrait remains available until the wounded actor is hidden");
+        source.gameObject.SetActive(false);
+        Check(!PortraitExtensions.TryGetDisplay("glass_window",out borrowed) && borrowed==null,
+            "death hides the window portrait immediately before base cleanup runs");
+        Check(!PortraitExtensions.TryGetCurrentDisplay(out borrowed) && borrowed==null,
+            "death immediately revokes the current portrait when the actor becomes inactive");
+        Frame(runtime);
+        Check(!PortraitExtensions.TryGetDisplay("glass_window",out borrowed) &&
+            !PortraitExtensions.TryGetCurrentDisplay(out borrowed),
+            "both portrait APIs remain unavailable after fatal actor cleanup");
+        Check(PortraitExtensions.TryGetFloor("glass_window",out borrowed),
+            "the fixed window still receives its floor after the customer disappears");
+        source.gameObject.SetActive(true);
+        store.isShootingMode=false;
+        store.isShot=false;
+        Frame(runtime);
+        lease.Dispose();
+        Check(!PortraitExtensions.TryGetDisplay("glass_window",out borrowed) &&
+            !PortraitExtensions.TryGetFloor("glass_window",out borrowed),"lease disposal immediately revokes visual access");
+        Check(!PortraitExtensions.TryGetCurrentDisplay(out borrowed),
+            "current portrait access rejects an unregistered extension image until the base refreshes it");
+        var replacement=new TestExtension {Image=source.sprite};
+        lease=PortraitExtensions.Register(replacement);
+        Check(!PortraitExtensions.TryGetDisplay("glass_window",out borrowed),"same ID new provider cannot borrow stale previous presentation");
+        Frame(runtime);
+        Check(PortraitExtensions.TryGetDisplay("glass_window",out borrowed),"new provider obtains access after its presentation is applied");
+        replacement.Ready=false; Frame(runtime);
+        Check(!PortraitExtensions.TryGetDisplay("glass_window",out borrowed),"unready extension cannot borrow the fallback base portrait");
+        Check(PortraitExtensions.TryGetCurrentDisplay(out borrowed) && borrowed == Display(runtime) && borrowed.sprite == source.sprite,
+            "the independent API exposes the valid base fallback when GlassWindow declines presentation");
+        replacement.Ready=true; Frame(runtime);
+        runtime.enabled=false;
+        Check(!PortraitExtensions.TryGetFloor("glass_window",out borrowed),"disabled runtime denies all visual access");
+        Check(!PortraitExtensions.TryGetCurrentDisplay(out borrowed),
+            "current portrait access is revoked when the runtime is disabled");
+        runtime.enabled=true;
+        runtime.gameObject.SetActive(false);
+        Check(!PortraitExtensions.TryGetFloor("glass_window",out borrowed),"inactive runtime host denies visual access");
+        runtime.gameObject.SetActive(true);
+        store.gameObject.scene.isLoaded=false;
+        Check(!PortraitExtensions.TryGetFloor("glass_window",out borrowed),"unloaded store scene cannot leak old background renderers");
+        store.gameObject.scene.isLoaded=true;
+        StoreClientMono.Instance=null; Frame(runtime);
+        Check(!PortraitExtensions.TryGetDisplay("glass_window",out borrowed) && PortraitExtensions.TryGetFloor("glass_window",out borrowed),
+            "fixed window still receives background when no customer is present");
+        Check(!PortraitExtensions.TryGetCurrentDisplay(out borrowed),
+            "current portrait API refuses access after the customer renderer is released");
+        var nextStore=NewStore();
+        Check(!PortraitExtensions.TryGetFloor("glass_window",out borrowed),"store replacement immediately revokes the prior scene visuals");
+        Frame(runtime);
+        var newer=new GameObject("new-runtime").AddComponent<PortraitRuntime>(); newer.Initialize(log); Frame(newer);
+        runtime.Shutdown();
+        Check(PortraitExtensions.TryGetFloor("glass_window",out borrowed) && borrowed==Field<FloorBackdrop>(newer,"floor").Display,
+            "old runtime cleanup cannot revoke newer runtime visual access");
+        newer.Shutdown();
+        Check(!PortraitExtensions.TryGetFloor("glass_window",out borrowed) &&
+            !PortraitExtensions.TryGetNativeFloor("glass_window",out borrowed),"shutdown revokes every borrowed visual before object destruction");
+        lease.Dispose();
+        Check(log.Errors.Count==0,"visual access lifecycle has no runtime exceptions");
+    }
+
+    private static MaterialPropertyBlock Block(SpriteRenderer renderer)
+    {
+        var result=new MaterialPropertyBlock();renderer.GetPropertyBlock(result);return result;
+    }
+
+    private static void TestPresentedTextureBindings()
+    {
+        ProfilePersistence.Seed=new ProfileStore();
+        PlayerStore.Instance=new PlayerStore {currentClientInstance=new object()};
+        NewStore();var source=NewSource("texture-source");var original=source.sprite;
+        var originalMain=original.texture;var originalAlpha=new Texture2D();var otherTexture=new Texture2D();
+        var sourceBlock=new MaterialPropertyBlock();
+        // Match the observed engine behavior: GetPropertyBlock contains the old
+        // sprite's textures, in addition to unrelated material overrides.
+        sourceBlock.SetTexture("_MainTex",originalMain);
+        sourceBlock.SetTexture("_AlphaTex",originalAlpha);
+        sourceBlock.SetFloat("_EnableExternalAlpha",1f);
+        sourceBlock.SetTexture("_OtherTexture",otherTexture);
+        sourceBlock.SetFloat("_OtherFloat",.73f);
+        sourceBlock.SetColor("_OtherColor",new Color(.2f,.3f,.4f,.5f));
+        source.SetPropertyBlock(sourceBlock);
+        var log=new ModLog();var runtime=new PortraitRuntime();runtime.Initialize(log);Frame(runtime);
+        var displayed=Block(Display(runtime));
+        Check(Display(runtime).sprite==original&&displayed.GetTexture("_MainTex")==originalMain,"base presentation samples its original sprite texture");
+        Check(displayed.GetTexture("_AlphaTex")==Texture2D.whiteTexture&&displayed.GetFloat("_EnableExternalAlpha")==0f,"unsplit base sprite clears stale external alpha binding");
+        Check(Block(source).GetTexture("_AlphaTex")==originalAlpha&&Block(source).GetFloat("_EnableExternalAlpha")==1f,"clearing display alpha does not alter source block");
+        original.associatedAlphaSplitTexture=originalAlpha;Frame(runtime);displayed=Block(Display(runtime));
+        Check(displayed.GetTexture("_AlphaTex")==originalAlpha&&displayed.GetFloat("_EnableExternalAlpha")==1f,"base split-alpha sprite keeps its own alpha texture");
+
+        var expanded=new Sprite {name="texture-expanded",texture=new Texture2D(),bounds=new Bounds(new Vector3(0,-1,0),new Vector3(2,6,0))};
+        var provider=new TestExtension {Image=expanded};var lease=PortraitExtensions.Register(provider);Frame(runtime);
+        displayed=Block(Display(runtime));
+        Check(Display(runtime).sprite==expanded&&displayed.GetTexture("_MainTex")==expanded.texture&&displayed.GetTexture("_MainTex")!=originalMain,"extended sprite replaces the copied original _MainTex");
+        Check(displayed.GetTexture("_AlphaTex")==Texture2D.whiteTexture&&displayed.GetFloat("_EnableExternalAlpha")==0f,"unsplit extension clears source split-alpha sampling");
+        Check(displayed.GetTexture("_OtherTexture")==otherTexture&&displayed.GetFloat("_OtherFloat")==.73f&&displayed.GetColor("_OtherColor").a==.5f,"texture rebinding preserves unrelated texture float and color overrides");
+        Check(source.sprite==original&&Block(source).GetTexture("_MainTex")==originalMain&&Block(source).GetTexture("_AlphaTex")==originalAlpha&&Block(source).GetFloat("_EnableExternalAlpha")==1f,"extension leaves original sprite and all source texture bindings intact");
+        Near(Display(runtime).transform.localPosition.y,-3f,"texture binding retains extension-sized normalized placement");
+
+        sourceBlock.SetFloat("_OtherFloat",.91f);source.SetPropertyBlock(sourceBlock);Frame(runtime);
+        displayed=Block(Display(runtime));
+        Check(displayed.GetTexture("_MainTex")==expanded.texture&&displayed.GetFloat("_OtherFloat")==.91f,"each sync keeps current unrelated source changes while rebinding extended texture");
+        var extendedAlpha=new Texture2D();expanded.associatedAlphaSplitTexture=extendedAlpha;Frame(runtime);
+        displayed=Block(Display(runtime));
+        Check(displayed.GetTexture("_MainTex")==expanded.texture&&displayed.GetTexture("_AlphaTex")==extendedAlpha&&displayed.GetFloat("_EnableExternalAlpha")==1f,"split-alpha extension binds its own color and alpha textures");
+        var beforeShot = Display(runtime);
+        StoreUIManager.Instance.isShootingMode = true;
+        Frame(runtime);
+        Check(Display(runtime)==beforeShot && Display(runtime).sprite==expanded,
+            "shooting retains the active replacement illustration without swapping back to source art");
+        Check(Block(Display(runtime)).GetTexture("_MainTex")==expanded.texture && source.sprite==original,
+            "shooting preserves replacement texture bindings without modifying native sprite ownership");
+        StoreUIManager.Instance.isShootingMode = false;
+        Frame(runtime);
+        expanded.associatedAlphaSplitTexture=null;Frame(runtime);displayed=Block(Display(runtime));
+        Check(displayed.GetTexture("_AlphaTex")==Texture2D.whiteTexture&&displayed.GetFloat("_EnableExternalAlpha")==0f,"removing extension split alpha clears previous binding on next sync");
+
+        provider.Image=original;Frame(runtime);displayed=Block(Display(runtime));
+        Check(Display(runtime).sprite==original&&displayed.GetTexture("_MainTex")==originalMain&&displayed.GetTexture("_AlphaTex")==originalAlpha&&displayed.GetFloat("_EnableExternalAlpha")==1f,"extension reusing source sprite restores original main and split-alpha bindings");
+        provider.Image=expanded;Frame(runtime);lease.Dispose();Frame(runtime);displayed=Block(Display(runtime));
+        Check(Display(runtime).sprite==original&&displayed.GetTexture("_MainTex")==originalMain&&displayed.GetTexture("_AlphaTex")==originalAlpha&&displayed.GetFloat("_EnableExternalAlpha")==1f,"disabling extension restores original main and split-alpha bindings");
+        runtime.Shutdown();
+        var restored=Block(source);
+        Check(!source.forceRenderingOff&&source.sprite==original&&restored.GetTexture("_MainTex")==originalMain&&restored.GetTexture("_AlphaTex")==originalAlpha,"shutdown leaves original sprite and source textures unchanged");
+        Check(restored.GetFloat("_OtherFloat")==.91f&&restored.GetTexture("_OtherTexture")==otherTexture&&restored.GetColor("_OtherColor").a==.5f,"source unrelated properties survive the entire extension lifecycle");
+        Check(sourceBlock.GetTexture("_MainTex")==originalMain&&sourceBlock.GetTexture("_AlphaTex")==originalAlpha,"renderer property copy semantics do not mutate caller blocks");
+        Check(log.Errors.Count==0,"texture binding lifecycle has no runtime errors");
+    }
+
+    private sealed class TestExtension : IPortraitExtension
+    {
+        public string Identity="glass_window", Variant="window";
+        public string Id=>Identity;
+        public Sprite Image;
+        public bool Ready=true,Throw;
+        public bool TryGetPresentation(SpriteRenderer source,out PortraitPresentation result)
+        {
+            if(Throw) throw new InvalidOperationException("injected provider error");
+            result=Ready?new PortraitPresentation(Image??source.sprite,Variant,new Rect(-1.56f,-.54f,3.15f,3.24f)):null;
+            return Ready;
+        }
     }
 }

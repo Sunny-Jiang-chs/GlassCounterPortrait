@@ -112,12 +112,30 @@ namespace UnityEngine
                 pivot = new Vector2(normalizedPivot.x * rect.width, normalizedPivot.y * rect.height) };
         }
     }
-    public sealed class Material : Object { }
+    public sealed class Shader : Object
+    {
+        public static bool Missing;
+        public static Shader Find(string name) => Missing ? null : new Shader { name = name };
+    }
+    public sealed class Material : Object
+    {
+        public readonly Shader shader;
+        public Material() { }
+        public Material(Shader shader) { this.shader = shader; }
+    }
     public sealed class SpriteRenderer : Component
     {
-        public Sprite sprite;
-        public Material sharedMaterial;
-        public Color color = new Color(1, 1, 1, 1);
+        private Sprite currentSprite;
+        private Material currentMaterial;
+        private Color currentColor = new Color(1, 1, 1, 1);
+        public bool ForbidAppearanceReads;
+        private void CheckAppearance()
+        {
+            if (ForbidAppearanceReads) throw new InvalidOperationException("Foreign artwork must not be read");
+        }
+        public Sprite sprite { get { CheckAppearance(); return currentSprite; } set { currentSprite = value; } }
+        public Material sharedMaterial { get { CheckAppearance(); return currentMaterial; } set { currentMaterial = value; } }
+        public Color color { get { CheckAppearance(); return currentColor; } set { currentColor = value; } }
         public bool enabled = true, flipX, flipY;
         public int sortingLayerID, sortingOrder;
         public SpriteDrawMode drawMode;
@@ -155,6 +173,7 @@ namespace UnityEngine
     {
         public float r, g, b, a;
         public Color(float r, float g, float b, float a) { this.r = r; this.g = g; this.b = b; this.a = a; }
+        public static Color white => new Color(1, 1, 1, 1);
     }
     public static class Time { public static float unscaledTime; }
     public static class Mathf { public static bool Approximately(float a, float b) => Math.Abs(a - b) < .0001f; }
@@ -211,19 +230,4 @@ public sealed class StoreUIManager
 namespace GlassCounterPortrait
 {
     internal static class Core { public const string Id = "glass_counter_portrait"; }
-    // Geometry is an independent boundary in this lifecycle harness. The
-    // production alpha validation and cache have their own tests.
-    internal sealed class StoreArtGeometry
-    {
-        public static bool MatchesCanvas(UnityEngine.SpriteRenderer target)
-        {
-            var sprite = target?.sprite;
-            return sprite != null && !sprite.packed && sprite.rect.width == 960 && sprite.rect.height == 540 &&
-                UnityEngine.Mathf.Approximately(sprite.pixelsPerUnit, 100) &&
-                sprite.pivot == new UnityEngine.Vector2(480, 270) && !target.flipX && !target.flipY &&
-                target.drawMode == UnityEngine.SpriteDrawMode.Simple;
-        }
-        public bool HasWallOpening(UnityEngine.SpriteRenderer target) => MatchesCanvas(target) && target.sprite.OpeningCompatible;
-        public void Clear() { }
-    }
 }

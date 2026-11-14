@@ -97,7 +97,7 @@ namespace UnityEngine
     public class Sprite : Object { public string name; public Bounds bounds; public Rect rect; public Vector2 pivot; public float pixelsPerUnit; public bool packed; public bool GeometryValid=true; }
     public enum SpriteDrawMode { Simple, Sliced }
     public class SpriteRenderer : Component
-    { public Sprite sprite; public bool flipX, flipY; public bool enabled = true; public SpriteDrawMode drawMode; public int sortingOrder; }
+    { public Sprite sprite; public bool flipX, flipY, forceRenderingOff; public bool enabled = true; public SpriteDrawMode drawMode; public int sortingOrder; }
     public static class Time { public static float unscaledTime; }
     public static class Mathf
     {
@@ -130,7 +130,8 @@ namespace GlassCounterPortrait
     {
         public bool Available = true;
         public UnityEngine.Bounds Visible;
-        public bool TryGet(UnityEngine.Sprite sprite, out UnityEngine.Bounds bounds) { bounds=Visible; return Available; }
+        public UnityEngine.Sprite LastSprite;
+        public bool TryGet(UnityEngine.Sprite sprite, out UnityEngine.Bounds bounds) { LastSprite=sprite; bounds=Visible; return Available; }
     }
 #if !REAL_VIEW_BOUNDS
     internal sealed class PortraitViewBounds
@@ -140,7 +141,7 @@ namespace GlassCounterPortrait
         public bool TryGetWorldRect(out UnityEngine.Rect rect) { rect=Opening; return Available; }
     }
 #endif
-    internal sealed class StoreArtGeometry
+    public sealed class StoreArtGeometry
     {
         public static bool MatchesCanvas(UnityEngine.SpriteRenderer target)
         {
@@ -151,5 +152,6 @@ namespace GlassCounterPortrait
         }
         public bool HasWallOpening(UnityEngine.SpriteRenderer target) => MatchesCanvas(target) && target.sprite.GeometryValid;
         public bool HasDeskEdge(UnityEngine.SpriteRenderer target) => MatchesCanvas(target) && target.sprite.GeometryValid;
+        public string DescribeDesk(UnityEngine.SpriteRenderer target) => "controlled geometry fixture";
     }
 }

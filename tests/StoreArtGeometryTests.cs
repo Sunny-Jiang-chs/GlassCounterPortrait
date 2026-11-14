@@ -30,7 +30,7 @@ internal static class StoreArtGeometryTests
     {
         try
         {
-            TestInspect();TestCanvas();TestMesh();TestCache();TestReadback();
+            TestInspect();TestCanvas();TestMesh();TestCache();TestReadback();TestDeskDiagnostics();
             if(args.Length>0)TestNative(args[0]);
             Console.WriteLine("PASS: "+count+" store-art geometry assertions (actual production class; controlled Unity readback; synthetic fixtures"+(args.Length>0?" and six local alpha samples":"")+").");return 0;
         }
@@ -160,6 +160,42 @@ internal static class StoreArtGeometryTests
         target.sprite.associatedAlphaSplitTexture=Texture(new Color32[2],2,1);
         Check(!geometry.HasWallOpening(target)&&Graphics.Blits==calls+3,"mismatched split texture rejected before GPU");
     }
+    private static void TestDeskDiagnostics()
+    {
+        var geometry=new StoreArtGeometry();int start=Graphics.Blits;
+        Check(geometry.DescribeDesk(null).Contains("MatchesCanvas: renderer is null"),"diagnostic null gate");
+        Check(geometry.DescribeDesk(new SpriteRenderer()).Contains("MatchesCanvas: sprite is null"),"diagnostic missing sprite gate");
+        var target=Renderer(Desk());target.flipX=true;
+        Check(geometry.DescribeDesk(target).Contains("MatchesCanvas: rejected; flipX=True"),"diagnostic reports canvas mismatch");
+        target.flipX=false;
+        Check(geometry.DescribeDesk(target).Contains("no current cached result")&&Graphics.Blits==start,"diagnostic does not initiate measurement");
+        target.sprite.vertices=null;
+        Check(!geometry.HasDeskEdge(target)&&geometry.DescribeDesk(target).Contains("mesh: rejected")&&Graphics.Blits==start,"diagnostic identifies mesh rejection without GPU");
+        target=Renderer(Desk());target.sprite.textureRect=new Rect(-1,0,W,H);
+        Check(!geometry.HasDeskEdge(target)&&geometry.DescribeDesk(target).Contains("readback: rejected")&&Graphics.Blits==start,"diagnostic identifies readback validation rejection");
+        var pixels=Desk();SetTop(pixels,480,300,239);target=Renderer(pixels);
+        Check(!geometry.HasDeskEdge(target),"diagnostic fixture fails alpha inspection");
+        string reason=geometry.DescribeDesk(target);
+        Check(reason.Contains("Inspect: desk alpha=239")&&reason.Contains("x=480, top-y=300")&&reason.Contains("channel=source.a"),"diagnostic retains actual failing pixel and channel");
+        Check(geometry.DescribeDesk(target)==reason&&Graphics.Blits==start+1,"repeated diagnostic never rereads GPU");
+        foreach(bool failPixels in new[]{false,true})
+        {
+            target=Renderer(Desk());Texture2D.FailRead=!failPixels;Texture2D.FailPixels=failPixels;
+            try { Check(!geometry.HasDeskEdge(target),"diagnostic read exception fixture "+failPixels); }
+            finally { Texture2D.FailRead=Texture2D.FailPixels=false; }
+            int calls=Graphics.Blits;reason=geometry.DescribeDesk(target);
+            Check(reason.Contains("exception at readback")&&reason.Contains(failPixels?"GetPixels32 failure":"ReadPixels failure"),"diagnostic retains exception stage and message "+failPixels);
+            Check(!geometry.HasDeskEdge(target)&&geometry.DescribeDesk(target)==reason&&Graphics.Blits==calls,"diagnostic preserves cached exception behavior "+failPixels);
+            target.sprite.texture.updateCount++;
+            Check(geometry.DescribeDesk(target).Contains("no current cached result")&&Graphics.Blits==calls,"diagnostic refuses stale texture-version reason "+failPixels);
+            Check(geometry.HasDeskEdge(target)&&geometry.DescribeDesk(target).Contains("Inspect: desk accepted")&&Graphics.Blits==calls+1,"normal measurement refreshes diagnostic after update "+failPixels);
+        }
+        geometry.Clear();int after=Graphics.Blits;
+        Check(geometry.DescribeDesk(target).Contains("no current cached result")&&Graphics.Blits==after,"diagnostic honors cache clear without reading");
+        target.sprite.texture=null;
+        Check(geometry.DescribeDesk(target).Contains("readback: source texture is null")&&Graphics.Blits==after,"diagnostic identifies absent source without reading");
+    }
+
     private static void TestNative(string folder)
     {
         foreach(string variant in new[]{"Originals","Skin"})foreach(string role in new[]{"wall","wall2","desk"})
