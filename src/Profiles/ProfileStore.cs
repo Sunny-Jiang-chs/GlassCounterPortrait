@@ -138,6 +138,19 @@ namespace GlassCounterPortrait
             return removedProfile || removedAutomatic;
         }
 
+        /// <summary>Clears every local image and source-mod choice, restoring automatic placement.</summary>
+        public bool ResetAll()
+        {
+            bool changed = profiles.Count > 0 || profileRevisions.Count > 0 ||
+                automaticPortraits.Count > 0 || modProfiles.Count > 0 || lastRevision != 0;
+            profiles.Clear();
+            profileRevisions.Clear();
+            automaticPortraits.Clear();
+            modProfiles.Clear();
+            lastRevision = 0;
+            return changed;
+        }
+
         /// <summary>
         /// Replaces memory only after a supported document has parsed. Missing data means defaults;
         /// malformed JSON or an unsupported schema leaves the previous memory intact and returns false.

@@ -96,6 +96,7 @@ internal static class ProfileTests
             store.Set("x", 2f, 0f, 0f);
             Check(store.LoadJson(" \n\t") && store.Count == 0, "empty data starts with defaults");
             TestExplicitOverrides();
+            TestResetAll();
             TestModProfiles();
             TestRevisionValidation();
             TestModPreferencePersistence();
@@ -161,6 +162,82 @@ internal static class ProfileTests
         persistence = new ProfilePersistence(message => { });
         persistence.Load();
         Check(!persistence.Store.TryGet("original", out profile), "reload after reset no longer claims a manual preference");
+    }
+
+    private static void TestResetAll()
+    {
+        var store = new ProfileStore();
+        store.Set("image", 2f, .1f, -.2f);
+        store.ApplyToMod("mod-a", 1.8f, -.3f, .4f);
+        store.UseAutomatic("image-auto");
+        Check(store.ResetAll(), "reset-all reports that saved portrait choices were removed");
+        Check(store.Count == 0 && !store.TryResolve("image", "mod-a", out _) &&
+            !store.TryResolve("image-auto", "mod-a", out _),
+            "reset-all removes single-image, automatic-exception, and mod-wide preferences");
+        JObject emptyDocument = JObject.Parse(store.ToJson());
+        Check((int)emptyDocument["version"] == 1 &&
+            ((JObject)emptyDocument["profiles"]).Count == 0 &&
+            emptyDocument["modProfiles"] == null && emptyDocument["automaticPortraits"] == null,
+            "reset-all leaves a valid empty preference document");
+        Check(!store.ResetAll(), "reset-all is idempotent once no choices remain");
+
+        const string main = "portrait-profiles.json";
+        const string backup = "portrait-profiles.backup.json";
+        var saved = new ProfileStore();
+        saved.Set("old-image", 2f, 0f, -.4f);
+        saved.ApplyToMod("old-mod", 2.5f, .2f, -.1f);
+        saved.UseAutomatic("old-auto");
+        string oldDocument = saved.ToJson();
+        ModHelper.Reset();
+        ModHelper.Files[main] = oldDocument;
+        ModHelper.Files[backup] = oldDocument;
+        var persistence = new ProfilePersistence(message => { });
+        persistence.Load();
+        Check(persistence.ResetAll() && !persistence.Dirty,
+            "reset-all writes and clears the pending flag on success");
+        var restarted = new ProfilePersistence(message => { });
+        restarted.Load();
+        Check(restarted.Store.Count == 0 && !restarted.Store.TryGetModProfile("old-mod", out _)
+            && !restarted.Store.TryResolve("old-auto", "old-mod", out _),
+            "neither the primary file nor its backup restores old adjustments after reset");
+        Check(ModHelper.Files[main] == ModHelper.Files[backup],
+            "reset writes the same empty document to primary and backup");
+
+        ModHelper.Reset();
+        ModHelper.Files[main] = store.ToJson();
+        ModHelper.Files[backup] = oldDocument;
+        persistence = new ProfilePersistence(message => { });
+        persistence.Load();
+        Check(persistence.ResetAll() && ModHelper.Files[main] == ModHelper.Files[backup],
+            "an old backup is cleared even when the primary file was already empty");
+
+        ModHelper.Reset();
+        ModHelper.Files[main] = oldDocument;
+        ModHelper.Files[backup] = oldDocument;
+        persistence = new ProfilePersistence(message => { });
+        persistence.Load();
+        ModHelper.FailWriteName = main;
+        Check(!persistence.ResetAll() && persistence.Dirty,
+            "a failed reset save remains dirty for retry");
+        Check(ModHelper.Files[backup] != oldDocument,
+            "reset retry does not leave the old backup as an automatic fallback");
+        ModHelper.FailWriteName = null;
+        Check(persistence.Flush() && !persistence.Dirty,
+            "a later flush completes a failed reset");
+        restarted = new ProfilePersistence(message => { });
+        restarted.Load();
+        Check(restarted.Store.Count == 0 && ModHelper.Files[main] == ModHelper.Files[backup],
+            "the retried reset survives reload in both persistence files");
+
+        ModHelper.Reset();
+        ModHelper.Files[main] = oldDocument;
+        ModHelper.Files[backup] = oldDocument;
+        ModHelper.FailReads = true;
+        persistence = new ProfilePersistence(message => { });
+        persistence.Load();
+        Check(!persistence.ResetAll() && ModHelper.WriteCount == 0 &&
+            ModHelper.Files[main] == oldDocument && ModHelper.Files[backup] == oldDocument,
+            "reset refuses to overwrite files when the existing preferences could not be read");
     }
 
     private static void TestModProfiles()

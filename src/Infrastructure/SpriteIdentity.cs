@@ -11,68 +11,318 @@ namespace GlassCounterPortrait
 {
     internal sealed class SpriteIdentity
     {
+        private const int SampleCount = 64;
+        private const int BlockPixelLimit = 4096;
+        private const int FramePixelLimit = 16384;
+        private const int FrameCandidateLimit = 64;
         private readonly Dictionary<Sprite, string> cache = new Dictionary<Sprite, string>();
         private ConditionalWeakTable<Texture2D, TextureSignature> textureSignatures =
             new ConditionalWeakTable<Texture2D, TextureSignature>();
+        private ConditionalWeakTable<Texture2D, SignatureOwner> completedOwners =
+            new ConditionalWeakTable<Texture2D, SignatureOwner>();
         private List<OwnerSnapshot> signatureSnapshot;
-        private Dictionary<string, Dictionary<string, SignatureOwner>> signatureIndexes =
-            new Dictionary<string, Dictionary<string, SignatureOwner>>(StringComparer.Ordinal);
+        private OwnerLookup lookup;
+        private int budgetFrame = int.MinValue, framePixels, frameCandidates;
+        private long frameStarted;
+        private float nextRegistrationProbe;
 
-        public bool TryGetOwner(Sprite sprite, out string modId, out string modName)
+        internal bool IsOwnerLookupPending { get; private set; }
+
+        public bool TryGetOwner(Sprite sprite, out string modId, out string modName, bool forceRefresh = false)
+        {
+            try { return TryGetOwnerCore(sprite, out modId, out modName, forceRefresh); }
+            catch (UnityException) { }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            // Optional ownership must never disable portrait display or editing.
+            CancelLookup();
+            modId = modName = "";
+            return false;
+        }
+
+        private bool TryGetOwnerCore(Sprite sprite, out string modId, out string modName, bool forceRefresh)
         {
             modId = "";
             modName = "";
-            if (sprite == null) return false;
-
-            // Registration and enabled state can change after an image first appears.
+            IsOwnerLookupPending = false;
+            if (sprite == null) { CancelLookup(); return false; }
+            // Continuing one bounded pixel job does not need a fresh full-library
+            // snapshot every frame. Recheck periodically, before publishing its
+            // result, and when the user explicitly applies a mod-wide choice.
+            if (!forceRefresh && lookup != null && lookup.Sprite == sprite &&
+                lookup.Target == sprite.texture && Time.unscaledTime < nextRegistrationProbe)
+            {
+                BeginFrameBudget();
+                AdvanceLookup();
+                if (lookup != null) { IsOwnerLookupPending = true; return false; }
+                return TryGetOwnerCore(sprite, out modId, out modName, true);
+            }
+            nextRegistrationProbe = Time.unscaledTime + 1f;
             List<LoadedMod> mods = ModLoader.Mods;
-            if (mods == null) return false;
+            if (mods == null) { CancelLookup(); return false; }
+
+            // Exact registered objects need no pixel work and remain authoritative.
             var owner = new SignatureOwner();
             foreach (LoadedMod mod in mods)
             {
                 if (!CanOwnImages(mod)) continue;
                 if (!ContainsSprite(mod.Sprites, sprite) && !ContainsSprite(mod.PaperSprites, sprite)) continue;
-                if (!AddOwner(mod, owner)) return false;
+                if (!AddOwner(mod.Manifest.ID, DisplayName(mod), owner)) { CancelLookup(); return false; }
             }
             if (owner.OwnerId != null)
             {
-                modId = owner.OwnerId;
-                modName = owner.OwnerName;
-                return true;
+                CancelLookup();
+                return ReturnOwner(owner, out modId, out modName);
             }
-
-            // A replacement may create a new Sprite while retaining its source texture.
             Texture2D texture = sprite.texture;
-            if (texture == null) return false;
+            if (texture == null) { CancelLookup(); return false; }
             foreach (LoadedMod mod in mods)
             {
                 if (!CanOwnImages(mod)) continue;
                 if (!ContainsTexture(mod.Textures, texture)
                     && !ContainsSpriteTexture(mod.Sprites, texture)
                     && !ContainsSpriteTexture(mod.PaperSprites, texture)) continue;
-                if (!AddOwner(mod, owner)) return false;
+                if (!AddOwner(mod.Manifest.ID, DisplayName(mod), owner)) { CancelLookup(); return false; }
             }
             if (owner.OwnerId != null)
             {
-                modId = owner.OwnerId;
-                modName = owner.OwnerName;
-                return true;
+                CancelLookup();
+                return ReturnOwner(owner, out modId, out modName);
             }
 
-            // Some portrait mods copy registered texture pixels into a new texture.
-            // Only an unambiguous exact mip-zero content match establishes ownership.
-            string dimensionKey = DimensionKey(texture);
-            if (dimensionKey == null) return false;
-            EnsureSignatureIndex(mods, dimensionKey, texture.width, texture.height);
-            string signature = GetTextureSignature(texture);
-            SignatureOwner match;
-            Dictionary<string, SignatureOwner> index;
-            if (!signatureIndexes.TryGetValue(dimensionKey, out index) ||
-                signature == null || !index.TryGetValue(signature, out match) || match.Ambiguous)
+            // Keep registration changes visible even when the number of assets is unchanged.
+            List<OwnerSnapshot> current = CaptureOwnerSnapshot(mods);
+            if (signatureSnapshot == null || !SnapshotMatches(signatureSnapshot, current))
+            {
+                CancelLookup();
+                signatureSnapshot = current;
+                completedOwners = new ConditionalWeakTable<Texture2D, SignatureOwner>();
+            }
+            SignatureOwner completed;
+            if (completedOwners.TryGetValue(texture, out completed) && completed.Stamp.Matches(texture))
+            {
+                CancelLookup();
+                return ReturnOwner(completed, out modId, out modName);
+            }
+            if (lookup == null || lookup.Target != texture || !lookup.Stamp.Matches(texture))
+            {
+                CancelLookup();
+                lookup = new OwnerLookup(sprite, texture);
+            }
+
+            BeginFrameBudget();
+            AdvanceLookup();
+            if (lookup != null)
+            {
+                IsOwnerLookupPending = true;
                 return false;
-            modId = match.OwnerId;
-            modName = match.OwnerName;
+            }
+            return completedOwners.TryGetValue(texture, out completed)
+                && ReturnOwner(completed, out modId, out modName);
+        }
+
+        private void BeginFrameBudget()
+        {
+            if (budgetFrame == Time.frameCount) return;
+            budgetFrame = Time.frameCount;
+            framePixels = frameCandidates = 0;
+            frameStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        }
+
+        private bool HasBudget()
+        {
+            return framePixels < FramePixelLimit && frameCandidates < FrameCandidateLimit &&
+                (System.Diagnostics.Stopwatch.GetTimestamp() - frameStarted) /
+                (double)System.Diagnostics.Stopwatch.Frequency < .002;
+        }
+
+        private void AdvanceLookup()
+        {
+            OwnerLookup work = lookup;
+            if (work.Target == null) { CancelLookup(); return; }
+            if (!work.Stamp.Matches(work.Target))
+            {
+                CancelLookup();
+                lookup = work = new OwnerLookup(work.Sprite, work.Target);
+            }
+            TextureSignature target = StateFor(work.Target);
+            if (!ReadSample(work.Target, target)) return;
+            if (target.Sample == null) { CompleteLookup(new SignatureOwner()); return; }
+
+            while (HasBudget())
+            {
+                if (work.Candidate == null)
+                {
+                    if (work.Hash != null) { work.Hash.Dispose(); work.Hash = null; }
+                    if (!SelectCandidate(work)) return;
+                    if (lookup == null) return;
+                }
+                TextureSignature candidate = StateFor(work.Candidate);
+                if (!ReadSample(work.Candidate, candidate)) return;
+                // A sparse sample can only reject. Never establish ownership from it.
+                if (!SameSample(target.Sample, candidate.Sample))
+                {
+                    work.Candidate = null;
+                    continue;
+                }
+                if (!ReadSignature(work.Target, target, work)) return;
+                if (target.Value == null) { CompleteLookup(new SignatureOwner()); return; }
+                if (!ReadSignature(work.Candidate, candidate, work)) return;
+                if (candidate.Value != null && target.Value == candidate.Value &&
+                    !AddOwner(work.CandidateOwner.ModId, work.CandidateOwner.ModName, work.Owner))
+                {
+                    CompleteLookup(new SignatureOwner()); // Two different owners are sufficient to reject.
+                    return;
+                }
+                work.Candidate = null;
+            }
+        }
+
+        private bool SelectCandidate(OwnerLookup work)
+        {
+            while (work.OwnerIndex < signatureSnapshot.Count)
+            {
+                OwnerSnapshot owner = signatureSnapshot[work.OwnerIndex];
+                if (work.TextureIndex >= owner.Textures.Count)
+                {
+                    work.OwnerIndex++;
+                    work.TextureIndex = 0;
+                    continue;
+                }
+                if (!HasBudget()) return false;
+                frameCandidates++;
+                Texture2D candidate = owner.Textures[work.TextureIndex++];
+                if (candidate == null || candidate.width != work.Target.width ||
+                    candidate.height != work.Target.height) continue;
+                work.Candidate = candidate;
+                work.CandidateOwner = owner;
+                return true;
+            }
+            CompleteLookup(work.Owner);
             return true;
+        }
+
+        private bool ReadSample(Texture2D texture, TextureSignature state)
+        {
+            if (state.SampleReady) return true;
+            if (!HasBudget() || FramePixelLimit - framePixels < SampleCount) return false;
+            framePixels += SampleCount;
+            state.SampleReady = true;
+            try
+            {
+                if (texture == null || !texture.isReadable || texture.width <= 0 || texture.height <= 0) return true;
+                byte[] sample = new byte[SampleCount * 4];
+                for (int i = 0; i < SampleCount; i++)
+                {
+                    int x = (int)((long)(i % 8) * (texture.width - 1) / 7);
+                    int y = (int)((long)(i / 8) * (texture.height - 1) / 7);
+                    Color32 pixel = texture.GetPixel(x, y, 0);
+                    WritePixel(sample, i * 4, pixel);
+                }
+                if (!state.Stamp.Matches(texture)) throw new InvalidOperationException();
+                state.Sample = sample;
+            }
+            catch (UnityException) { }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            return true;
+        }
+
+        private bool ReadSignature(Texture2D texture, TextureSignature state, OwnerLookup work)
+        {
+            if (state.SignatureReady) return true;
+            if (!HasBudget()) return false;
+            try
+            {
+                if (texture == null || !texture.isReadable) throw new InvalidOperationException();
+                if (work.Hash != null && (work.Hash.Texture != texture || !work.Hash.Stamp.Matches(texture)))
+                {
+                    work.Hash.Dispose();
+                    work.Hash = null;
+                }
+                if (work.Hash == null) work.Hash = new TextureHash(texture);
+                TextureHash hash = work.Hash;
+                while (HasBudget() && hash.Offset < hash.PixelCount)
+                {
+                    int x = hash.Offset % hash.Width, y = hash.Offset / hash.Width;
+                    int remaining = Math.Min(BlockPixelLimit, FramePixelLimit - framePixels);
+                    int width = Math.Min(hash.Width - x, remaining);
+                    int height = x == 0 && width == hash.Width
+                        ? Math.Min(hash.Height - y, remaining / width) : 1;
+                    int count = width * height;
+                    framePixels += count;
+                    Color[] pixels = texture.GetPixels(x, y, width, height, 0);
+                    if (pixels == null || pixels.Length != count) throw new InvalidOperationException();
+                    if (!state.Stamp.Matches(texture)) throw new InvalidOperationException();
+                    for (int i = 0; i < count; i++) WritePixel(hash.Bytes, i * 4, (Color32)pixels[i]);
+                    hash.Algorithm.TransformBlock(hash.Bytes, 0, count * 4, hash.Bytes, 0);
+                    hash.Offset += count;
+                }
+                if (hash.Offset < hash.PixelCount) return false;
+                hash.Algorithm.TransformFinalBlock(hash.Bytes, 0, 0);
+                state.Value = hash.Width.ToString(CultureInfo.InvariantCulture) + "x" +
+                    hash.Height.ToString(CultureInfo.InvariantCulture) + ":" +
+                    Convert.ToBase64String(hash.Algorithm.Hash);
+            }
+            catch (UnityException) { }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            catch (OverflowException) { }
+            state.SignatureReady = true;
+            if (work.Hash != null) work.Hash.Dispose();
+            work.Hash = null;
+            return true;
+        }
+
+        private TextureSignature StateFor(Texture2D texture)
+        {
+            TextureSignature state;
+            if (!textureSignatures.TryGetValue(texture, out state) || !state.Stamp.Matches(texture))
+            {
+                textureSignatures.Remove(texture);
+                state = new TextureSignature(texture);
+                textureSignatures.Add(texture, state);
+            }
+            return state;
+        }
+
+        private static void WritePixel(byte[] bytes, int offset, Color32 pixel)
+        {
+            bytes[offset] = pixel.r; bytes[offset + 1] = pixel.g;
+            bytes[offset + 2] = pixel.b; bytes[offset + 3] = pixel.a;
+        }
+
+        private static bool SameSample(byte[] first, byte[] second)
+        {
+            if (first == null || second == null || first.Length != second.Length) return false;
+            for (int i = 0; i < first.Length; i++)
+                if (first[i] != second[i]) return false;
+            return true;
+        }
+
+        private void CompleteLookup(SignatureOwner owner)
+        {
+            Texture2D target = lookup.Target;
+            owner.Stamp = lookup.Stamp;
+            CancelLookup();
+            if (target != null)
+            {
+                completedOwners.Remove(target);
+                completedOwners.Add(target, owner);
+            }
+        }
+
+        private void CancelLookup()
+        {
+            if (lookup != null && lookup.Hash != null) lookup.Hash.Dispose();
+            lookup = null;
+            IsOwnerLookupPending = false;
+        }
+
+        private static bool ReturnOwner(SignatureOwner owner, out string id, out string name)
+        {
+            id = owner.OwnerId ?? ""; name = owner.OwnerName ?? "";
+            return owner.OwnerId != null;
         }
 
         private static bool CanOwnImages(LoadedMod mod)
@@ -81,12 +331,15 @@ namespace GlassCounterPortrait
                 && !string.IsNullOrWhiteSpace(mod.Manifest.ID);
         }
 
-        private static bool AddOwner(LoadedMod mod, SignatureOwner owner)
+        private static string DisplayName(LoadedMod mod)
         {
-            string id = mod.Manifest.ID;
+            return string.IsNullOrWhiteSpace(mod.Manifest.Name) ? mod.Manifest.ID : mod.Manifest.Name;
+        }
+
+        private static bool AddOwner(string id, string name, SignatureOwner owner)
+        {
             if (owner.OwnerId != null && !string.Equals(owner.OwnerId, id, StringComparison.Ordinal)) return false;
-            if (owner.OwnerId == null || (owner.OwnerName == owner.OwnerId && !string.IsNullOrWhiteSpace(mod.Manifest.Name)))
-                owner.OwnerName = string.IsNullOrWhiteSpace(mod.Manifest.Name) ? id : mod.Manifest.Name;
+            if (owner.OwnerId == null || owner.OwnerName == owner.OwnerId) owner.OwnerName = name;
             owner.OwnerId = id;
             return true;
         }
@@ -94,16 +347,14 @@ namespace GlassCounterPortrait
         private static bool ContainsSprite(Dictionary<string, Sprite> sprites, Sprite sprite)
         {
             if (sprites == null) return false;
-            foreach (Sprite candidate in sprites.Values)
-                if (candidate == sprite) return true;
+            foreach (Sprite candidate in sprites.Values) if (candidate == sprite) return true;
             return false;
         }
 
         private static bool ContainsTexture(Dictionary<string, Texture2D> textures, Texture2D texture)
         {
             if (textures == null) return false;
-            foreach (Texture2D candidate in textures.Values)
-                if (candidate == texture) return true;
+            foreach (Texture2D candidate in textures.Values) if (candidate == texture) return true;
             return false;
         }
 
@@ -113,68 +364,6 @@ namespace GlassCounterPortrait
             foreach (Sprite candidate in sprites.Values)
                 if (candidate != null && candidate.texture == texture) return true;
             return false;
-        }
-
-        private void EnsureSignatureIndex(List<LoadedMod> mods, string dimensionKey, int width, int height)
-        {
-            List<OwnerSnapshot> current = CaptureOwnerSnapshot(mods);
-            if (signatureSnapshot == null || !SnapshotMatches(signatureSnapshot, current))
-            {
-                signatureSnapshot = current;
-                signatureIndexes.Clear();
-            }
-            if (signatureIndexes.ContainsKey(dimensionKey)) return;
-
-            var index = new Dictionary<string, SignatureOwner>(StringComparer.Ordinal);
-            foreach (OwnerSnapshot owner in current)
-            {
-                foreach (Texture2D texture in owner.Textures)
-                {
-                    try
-                    {
-                        if (texture.width != width || texture.height != height) continue;
-                    }
-                    catch (UnityException)
-                    {
-                        continue;
-                    }
-                    string signature = GetTextureSignature(texture);
-                    if (signature == null) continue;
-
-                    SignatureOwner match;
-                    if (!index.TryGetValue(signature, out match))
-                    {
-                        match = new SignatureOwner();
-                        match.OwnerId = owner.ModId;
-                        match.OwnerName = owner.ModName;
-                        index.Add(signature, match);
-                    }
-                    else if (!string.Equals(match.OwnerId, owner.ModId, StringComparison.Ordinal))
-                    {
-                        match.Ambiguous = true;
-                    }
-                    else if (match.OwnerName == match.OwnerId && owner.ModName != owner.ModId)
-                    {
-                        match.OwnerName = owner.ModName;
-                    }
-                }
-            }
-
-            signatureIndexes[dimensionKey] = index;
-        }
-
-        private static string DimensionKey(Texture2D texture)
-        {
-            try
-            {
-                if (texture == null || texture.width <= 0 || texture.height <= 0) return null;
-                return texture.width.ToString(CultureInfo.InvariantCulture) + ":" +
-                    texture.height.ToString(CultureInfo.InvariantCulture);
-            }
-            catch (UnityException)
-            {
-                return null;
-            }
         }
 
         private static List<OwnerSnapshot> CaptureOwnerSnapshot(List<LoadedMod> mods)
@@ -187,21 +376,15 @@ namespace GlassCounterPortrait
                 OwnerSnapshot owner;
                 if (!byId.TryGetValue(id, out owner))
                 {
-                    owner = new OwnerSnapshot(id,
-                        string.IsNullOrWhiteSpace(mod.Manifest.Name) ? id : mod.Manifest.Name);
+                    owner = new OwnerSnapshot(id, DisplayName(mod));
                     byId.Add(id, owner);
                 }
-                else if (owner.ModName == id && !string.IsNullOrWhiteSpace(mod.Manifest.Name))
-                {
-                    owner.ModName = mod.Manifest.Name;
-                }
-
+                else if (owner.ModName == id) owner.ModName = DisplayName(mod);
                 if (mod.Textures != null)
                     foreach (Texture2D texture in mod.Textures.Values) AddTexture(owner, texture);
                 AddSpriteTextures(owner, mod.Sprites);
                 AddSpriteTextures(owner, mod.PaperSprites);
             }
-
             return new List<OwnerSnapshot>(byId.Values);
         }
 
@@ -214,8 +397,11 @@ namespace GlassCounterPortrait
 
         private static void AddTexture(OwnerSnapshot owner, Texture2D texture)
         {
-            if (texture == null) return;
-            if (owner.TextureSet.Add(texture)) owner.Textures.Add(texture);
+            if (texture != null && !owner.TextureStamps.ContainsKey(texture))
+            {
+                owner.TextureStamps.Add(texture, new TextureStamp(texture));
+                owner.Textures.Add(texture);
+            }
         }
 
         private static bool SnapshotMatches(List<OwnerSnapshot> previous, List<OwnerSnapshot> current)
@@ -228,62 +414,21 @@ namespace GlassCounterPortrait
                 OwnerSnapshot old;
                 if (!previousById.TryGetValue(owner.ModId, out old) ||
                     !string.Equals(old.ModName, owner.ModName, StringComparison.Ordinal) ||
-                    !old.TextureSet.SetEquals(owner.TextureSet)) return false;
+                    old.TextureStamps.Count != owner.TextureStamps.Count) return false;
+                foreach (var entry in owner.TextureStamps)
+                {
+                    TextureStamp previousStamp;
+                    if (!old.TextureStamps.TryGetValue(entry.Key, out previousStamp) ||
+                        !previousStamp.Equals(entry.Value)) return false;
+                }
             }
             return true;
         }
 
-        private string GetTextureSignature(Texture2D texture)
-        {
-            if (texture == null) return null;
-            TextureSignature cached;
-            if (textureSignatures.TryGetValue(texture, out cached)) return cached.Value;
-            try
-            {
-                Color32[] pixels = texture.GetPixels32(); // Unity returns mip zero.
-                if (texture.width <= 0 || texture.height <= 0 ||
-                    pixels == null || (long)pixels.Length != (long)texture.width * texture.height)
-                    return null;
-
-                byte[] bytes = new byte[checked(pixels.Length * 4)];
-                for (int i = 0; i < pixels.Length; i++)
-                {
-                    int offset = i * 4;
-                    bytes[offset] = pixels[i].r;
-                    bytes[offset + 1] = pixels[i].g;
-                    bytes[offset + 2] = pixels[i].b;
-                    bytes[offset + 3] = pixels[i].a;
-                }
-                string value;
-                using (SHA256 hash = SHA256.Create())
-                    value = texture.width.ToString(CultureInfo.InvariantCulture) + "x" +
-                        texture.height.ToString(CultureInfo.InvariantCulture) + ":" +
-                        Convert.ToBase64String(hash.ComputeHash(bytes));
-                textureSignatures.Add(texture, new TextureSignature(value));
-                return value;
-            }
-            catch (UnityException)
-            {
-                textureSignatures.Add(texture, new TextureSignature(null));
-                return null;
-            }
-            catch (InvalidOperationException)
-            {
-                textureSignatures.Add(texture, new TextureSignature(null));
-                return null;
-            }
-            catch (OverflowException)
-            {
-                textureSignatures.Add(texture, new TextureSignature(null));
-                return null;
-            }
-        }
-
         private sealed class SignatureOwner
         {
-            public string OwnerId;
-            public string OwnerName;
-            public bool Ambiguous;
+            public string OwnerId, OwnerName;
+            public TextureStamp Stamp;
         }
 
         private sealed class OwnerSnapshot
@@ -291,19 +436,63 @@ namespace GlassCounterPortrait
             public readonly string ModId;
             public string ModName;
             public readonly List<Texture2D> Textures = new List<Texture2D>();
-            public readonly HashSet<Texture2D> TextureSet = new HashSet<Texture2D>();
-
-            public OwnerSnapshot(string modId, string modName)
-            {
-                ModId = modId;
-                ModName = modName;
-            }
+            public readonly Dictionary<Texture2D, TextureStamp> TextureStamps = new Dictionary<Texture2D, TextureStamp>();
+            public OwnerSnapshot(string id, string name) { ModId = id; ModName = name; }
         }
 
         private sealed class TextureSignature
         {
-            public readonly string Value;
-            public TextureSignature(string value) { Value = value; }
+            public readonly TextureStamp Stamp;
+            public bool SampleReady, SignatureReady;
+            public byte[] Sample;
+            public string Value;
+            public TextureSignature(Texture2D texture) { Stamp = new TextureStamp(texture); }
+        }
+
+        private struct TextureStamp : IEquatable<TextureStamp>
+        {
+            private readonly uint version;
+            private readonly bool readable;
+            private readonly int width, height;
+            public TextureStamp(Texture2D texture)
+            { version = texture.updateCount; readable = texture.isReadable; width = texture.width; height = texture.height; }
+            public bool Matches(Texture2D texture)
+            { return texture != null && Equals(new TextureStamp(texture)); }
+            public bool Equals(TextureStamp other)
+            { return version == other.version && readable == other.readable && width == other.width && height == other.height; }
+        }
+
+        private sealed class OwnerLookup
+        {
+            public readonly Sprite Sprite;
+            public readonly Texture2D Target;
+            public readonly TextureStamp Stamp;
+            public readonly SignatureOwner Owner = new SignatureOwner();
+            public int OwnerIndex, TextureIndex;
+            public Texture2D Candidate;
+            public OwnerSnapshot CandidateOwner;
+            public TextureHash Hash;
+            public OwnerLookup(Sprite sprite, Texture2D target) { Sprite = sprite; Target = target; Stamp = new TextureStamp(target); }
+        }
+
+        private sealed class TextureHash : IDisposable
+        {
+            public readonly Texture2D Texture;
+            public readonly TextureStamp Stamp;
+            public readonly int Width, Height, PixelCount;
+            public readonly SHA256 Algorithm;
+            public readonly byte[] Bytes = new byte[BlockPixelLimit * 4];
+            public int Offset;
+            public TextureHash(Texture2D texture)
+            {
+                Texture = texture;
+                Stamp = new TextureStamp(texture);
+                Width = texture.width; Height = texture.height;
+                PixelCount = checked(Width * Height);
+                if (Width <= 0 || Height <= 0) throw new InvalidOperationException();
+                Algorithm = SHA256.Create();
+            }
+            public void Dispose() { Algorithm.Dispose(); }
         }
 
         public string Get(Sprite sprite)
@@ -335,10 +524,12 @@ namespace GlassCounterPortrait
 
         public void Clear()
         {
+            CancelLookup();
             cache.Clear();
             textureSignatures = new ConditionalWeakTable<Texture2D, TextureSignature>();
+            completedOwners = new ConditionalWeakTable<Texture2D, SignatureOwner>();
             signatureSnapshot = null;
-            signatureIndexes.Clear();
+            nextRegistrationProbe = 0f;
         }
 
         private static string Fingerprint(Sprite sprite)

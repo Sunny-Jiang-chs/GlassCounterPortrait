@@ -17,6 +17,7 @@ internal static class ConfigReadoutTests
         ReopeningBindsTheNewWindowOnlyOnce();
         DeadWindowsAndWidgetsDoNotReceiveUpdates();
         MissingWidgetsDoNotPreventOtherReadouts();
+        ResetAllButtonUsesTheRuntimeAndReportsPersistence();
         Console.WriteLine("PASS: " + assertions + " official configuration readout assertions (actual AutomaticConfigReadout.cs).");
     }
 
@@ -182,5 +183,45 @@ internal static class ConfigReadoutTests
         window.Get(Scale).SetFloat(145, true);
         Check(Label(window, Scale) == "自动适配倍率：145% " + InfoLink, "Available slider listeners must continue to work with missing controls.");
         Check(window.Get(Y).SliderBindings == 0, "A slider with no surviving label must not receive a listener.");
+    }
+
+    private static void ResetAllButtonUsesTheRuntimeAndReportsPersistence()
+    {
+        CustomUIManager.Instance = new CustomUIManager();
+        CustomUIBuilder.AddedButtons = CustomUIBuilder.AddedLabels = CustomUIBuilder.AddedSeparators = 0;
+        CustomUIWindow window = Window(125, 5, -3);
+        var runtime = new PortraitRuntime();
+        Core.Runtime = runtime;
+        AutomaticConfigReadout.Postfix(OurMod(), window);
+        Check(CustomUIBuilder.AddedButtons == 1 && CustomUIBuilder.AddedSeparators == 1
+            && CustomUIBuilder.AddedLabels == 1, "The mod settings window receives one reset control and its status line.");
+        Check(window.Get("reset_all_portraits").Text == "重置所有调整过的立绘至自动",
+            "The new button uses the requested label.");
+        Check(window.Get(Scale).Value == 125 && window.Get(X).Value == 5 && window.Get(Y).Value == -3,
+            "Adding the reset action does not alter the automatic placement settings.");
+        window.Get("reset_all_portraits").Click();
+        Check(runtime.ResetCalls == 0 && window.Get("reset_all_portraits_status").Text.Contains("再点一次确认"),
+            "a first click explains the scope without clearing any data");
+        window.Get("reset_all_portraits").Click();
+        Check(runtime.ResetCalls == 1 && ProfilePersistence.ResetCalls == 0,
+            "The reset action delegates to the active runtime when it exists.");
+        Check(window.Get("reset_all_portraits_status").Text == "所有立绘已恢复自动适配。",
+            "The button reports a successful reset.");
+        runtime.ResetResult = false;
+        window.Get("reset_all_portraits").Click();
+        window.Get("reset_all_portraits").Click();
+        Check(window.Get("reset_all_portraits_status").Text.Contains("未能保存"),
+            "A failed save is reported instead of claiming the reset was saved.");
+
+        Core.Runtime = null;
+        ProfilePersistence.ResetResult = true;
+        window.Get("reset_all_portraits").Click();
+        window.Get("reset_all_portraits").Click();
+        Check(ProfilePersistence.ResetCalls == 1,
+            "The settings button can reset persisted preferences when the runtime is unavailable.");
+        Check(CustomUIBuilder.AddedButtons == 1,
+            "The reset button is not duplicated by the configuration binding callback.");
+        Core.Runtime = null;
+        CustomUIManager.Instance = null;
     }
 }

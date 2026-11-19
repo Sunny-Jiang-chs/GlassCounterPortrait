@@ -13,6 +13,7 @@ namespace GlassCounterPortrait
     internal sealed class GlassCounter : IDisposable
     {
         private const int CounterOrder = 7;
+        private const int GlassOrder = 4; // Floor at 0, up to three portraits at 1..3.
         private const float ForegroundDepth = -.01f;
         private const int MaskLeft = 337, MaskTop = 210, MaskWidth = 286, MaskHeight = 46;
         private const int GlassLeft = 338, GlassTop = 210, GlassWidth = 285, GlassHeight = 46;
@@ -22,12 +23,14 @@ namespace GlassCounterPortrait
         private readonly Action<string> warn;
         private readonly MaterialPropertyBlock floorProperties = new MaterialPropertyBlock();
         private readonly MaterialPropertyBlock portraitProperties = new MaterialPropertyBlock();
+        private readonly MaterialPropertyBlock securityOneProperties = new MaterialPropertyBlock();
+        private readonly MaterialPropertyBlock securityTwoProperties = new MaterialPropertyBlock();
         private Transform anchor;
         private int sceneHandle = -1;
         private GameObject root;
         private SortingGroup sortingGroup;
         private bool forced;
-        private SpriteRenderer floorDisplay, portraitDisplay, glassDisplay;
+        private SpriteRenderer floorDisplay, portraitDisplay, securityOneDisplay, securityTwoDisplay, glassDisplay;
         private Material material;
         private Texture2D maskTexture, glassTexture;
         private Sprite maskSprite, glassSprite;
@@ -37,6 +40,12 @@ namespace GlassCounterPortrait
         public GlassCounter(Action<string> warn = null) { this.warn = warn; }
 
         public void Apply(SpriteRenderer floor, SpriteRenderer portrait, bool forceCompatibility = false)
+        {
+            Apply(floor, portrait, null, null, forceCompatibility);
+        }
+
+        public void Apply(SpriteRenderer floor, SpriteRenderer portrait, SpriteRenderer securityOne,
+            SpriteRenderer securityTwo, bool forceCompatibility = false)
         {
             if (disposed) return;
             try
@@ -66,8 +75,9 @@ namespace GlassCounterPortrait
                 if (opacity <= 0f) { Hide(); return; }
                 root.SetActive(true);
                 CopyDisplay(floor, floorDisplay, floorProperties, opacity);
-                if (Visible(portrait)) CopyDisplay(portrait, portraitDisplay, portraitProperties, opacity);
-                else portraitDisplay.enabled = false;
+                CopyPortrait(portrait, portraitDisplay, portraitProperties, opacity, securityOne, securityTwo);
+                CopyPortrait(securityOne, securityOneDisplay, securityOneProperties, opacity, portrait, securityTwo);
+                CopyPortrait(securityTwo, securityTwoDisplay, securityTwoProperties, opacity, portrait, securityOne);
                 glassDisplay.color = new Color(1f, 1f, 1f, opacity);
                 glassDisplay.enabled = true;
                 warned = false;
@@ -159,13 +169,15 @@ namespace GlassCounterPortrait
             mask.backSortingLayerID = 0;
             mask.frontSortingLayerID = 0;
             mask.backSortingOrder = -1;
-            mask.frontSortingOrder = 2;
+            mask.frontSortingOrder = GlassOrder;
             // A SpriteMask inside this SortingGroup is confined to this group's
             // renderers. No native or another mod's SpriteRenderer is masked.
 
             floorDisplay = NewRenderer("counter_floor", 0, gameLayer, SpriteMaskInteraction.VisibleInsideMask);
             portraitDisplay = NewRenderer("counter_portrait", 1, gameLayer, SpriteMaskInteraction.VisibleInsideMask);
-            glassDisplay = NewRenderer("counter_glass", 2, gameLayer, SpriteMaskInteraction.None);
+            securityOneDisplay = NewRenderer("counter_security_one", 1, gameLayer, SpriteMaskInteraction.VisibleInsideMask);
+            securityTwoDisplay = NewRenderer("counter_security_two", 1, gameLayer, SpriteMaskInteraction.VisibleInsideMask);
+            glassDisplay = NewRenderer("counter_glass", GlassOrder, gameLayer, SpriteMaskInteraction.None);
             glassTexture = NewTexture(GlassWidth, GlassHeight, "counter_glass");
             glassTexture.SetPixels32(CreateGlassPixels());
             glassTexture.Apply(false, true);
@@ -268,6 +280,22 @@ namespace GlassCounterPortrait
             target.enabled = true;
         }
 
+        private void CopyPortrait(SpriteRenderer source, SpriteRenderer target, MaterialPropertyBlock properties,
+            float opacity, SpriteRenderer otherA, SpriteRenderer otherB)
+        {
+            if (!Visible(source))
+            {
+                target.enabled = false;
+                return;
+            }
+            // Keep native relative order (including ties) strictly inside the mask.
+            int order = 1;
+            if (otherA != null && otherA.sortingOrder < source.sortingOrder) order++;
+            if (otherB != null && otherB.sortingOrder < source.sortingOrder) order++;
+            target.sortingOrder = order;
+            CopyDisplay(source, target, properties, opacity);
+        }
+
         private static void BindTexture(SpriteRenderer renderer, Sprite sprite, MaterialPropertyBlock properties)
         {
             Texture2D alpha = sprite.associatedAlphaSplitTexture;
@@ -294,7 +322,7 @@ namespace GlassCounterPortrait
             root = null;
             sortingGroup = null;
             forced = false;
-            floorDisplay = portraitDisplay = glassDisplay = null;
+            floorDisplay = portraitDisplay = securityOneDisplay = securityTwoDisplay = glassDisplay = null;
             anchor = null;
             sceneHandle = -1;
             maskSprite = glassSprite = null;

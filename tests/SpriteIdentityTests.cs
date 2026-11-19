@@ -20,6 +20,15 @@ internal static class SpriteIdentityTests
         ExactSpriteTakesPriorityOverSharedTexture();
         OwnershipIsIndependentOfCachedKeys();
         InvalidOwnersAndMissingObjectsAreRejected();
+        SamplingOnlyRejectsAndNeverEstablishesOwnership();
+        PixelWorkIsBoundedAndResumesOnLaterFrames();
+        CandidateWorkIsBoundedEvenForCachedSamples();
+        PendingOwnershipTracksRegistrationAndCancellation();
+        HashesCoverWideTexturesInRowOrder();
+        ByteColorsRoundTripExactly();
+        TextureReadArgumentFailuresStayLocal();
+        PendingWorkReusesRegistrationUntilRefresh();
+        TextureUpdatesInvalidateOwnershipAndPartialHashes();
         Console.WriteLine("PASS: " + assertions + " sprite ownership assertions (actual SpriteIdentity.cs).");
     }
 
@@ -42,12 +51,31 @@ internal static class SpriteIdentityTests
         return copy;
     }
 
-    private static void Reset() { ModLoader.RegisteredMods.Clear(); }
+    private static void Reset() { ModLoader.RegisteredMods.Clear(); Texture2D.BeginFrame(); }
+
+    private static bool Resolve(SpriteIdentity identity, Sprite image, out string id, out string name)
+    {
+        bool bounded = true, hiddenUntilComplete = true;
+        for (int frame = 0; frame < 10000; frame++)
+        {
+            bool result = identity.TryGetOwner(image, out id, out name);
+            bounded &= Texture2D.FrameReadPixels <= 16384;
+            if (!identity.IsOwnerLookupPending)
+            {
+                Check(bounded, "all ownership pixel reads stay within the per-frame budget");
+                Check(hiddenUntilComplete, "pending work cannot expose an unverified owner");
+                return result;
+            }
+            hiddenUntilComplete &= !result && id == "" && name == "";
+            Texture2D.BeginFrame();
+        }
+        throw new InvalidOperationException("Ownership lookup did not finish.");
+    }
 
     private static void Owner(SpriteIdentity identity, Sprite image, string id, string name)
     {
         string actualId, actualName;
-        Check(identity.TryGetOwner(image, out actualId, out actualName), "Expected an owner: " + id);
+        Check(Resolve(identity, image, out actualId, out actualName), "Expected an owner: " + id);
         Check(actualId == id, "Expected mod ID " + id + "; got " + actualId);
         Check(actualName == name, "Expected mod name " + name + "; got " + actualName);
     }
@@ -55,7 +83,7 @@ internal static class SpriteIdentityTests
     private static void Unknown(SpriteIdentity identity, Sprite image)
     {
         string id, name;
-        Check(!identity.TryGetOwner(image, out id, out name), "Unknown or ambiguous image must be rejected.");
+        Check(!Resolve(identity, image, out id, out name), "Unknown or ambiguous image must be rejected.");
         Check(id == "" && name == "", "Failure must clear both output strings.");
     }
 
@@ -254,14 +282,15 @@ internal static class SpriteIdentityTests
         Sprite unreadableTarget = Image(unreadable);
         Unknown(identity, unreadableTarget);
         Unknown(identity, unreadableTarget);
-        Check(unreadable.PixelReads == 1, "failed pixel reads are weakly cached rather than retried on every owner probe");
+        Check(unreadable.SampleReads == 0 && unreadable.PixelReads == 0,
+            "unreadable dynamic targets are rejected before any CPU pixel read");
         alpha.Sprites.Clear();
         alpha.Sprites["unreadable-source"] = Image(unreadable);
         Sprite readableClone = Image(CopyTexture(source.texture));
         Unknown(identity, readableClone);
-        int sourceReads = unreadable.PixelReads;
+        int sourceReads = unreadable.SampleReads;
         Unknown(identity, readableClone);
-        Check(unreadable.PixelReads == sourceReads,
+        Check(unreadable.SampleReads == sourceReads,
             "unreadable registered assets are skipped and their failed signature is cached");
 
         alpha.Sprites.Clear();
@@ -335,5 +364,271 @@ internal static class SpriteIdentityTests
         var destroyedTexture = new Texture2D { Destroyed = true };
         alpha.Textures["destroyed-texture"] = destroyedTexture;
         Unknown(identity, Image(destroyedTexture));
+    }
+
+    private static void SamplingOnlyRejectsAndNeverEstablishesOwnership()
+    {
+        Reset();
+        var identity = new SpriteIdentity();
+        var source = new Texture2D(32, 32);
+        var altered = CopyTexture(source);
+        altered.Pixels[33].b = 219; // (1,1) is absent from the fixed 8-by-8 sample.
+        LoadedMod alpha = Mod("alpha");
+        alpha.Textures["different-inside"] = altered;
+        Sprite copied = Image(CopyTexture(source));
+        Unknown(identity, copied);
+        Check(altered.BlockPixels == altered.Pixels.Length,
+            "equal sparse samples must still compare every pixel before rejecting a changed interior");
+        alpha.Textures["exact"] = source;
+        Owner(identity, copied, "alpha", "alpha display");
+        Mod("beta").Textures["same-content"] = CopyTexture(source);
+        Unknown(identity, copied);
+        Check(source.WholeReads == 0 && altered.WholeReads == 0 && copied.texture.WholeReads == 0,
+            "ownership never allocates a full GetPixels32 buffer");
+    }
+
+    private static void PixelWorkIsBoundedAndResumesOnLaterFrames()
+    {
+        Reset();
+        var identity = new SpriteIdentity();
+        var source = new Texture2D(128, 256);
+        Mod("alpha").Textures["large"] = source;
+        Sprite copied = Image(CopyTexture(source));
+        string id, name;
+        Check(!identity.TryGetOwner(copied, out id, out name) && identity.IsOwnerLookupPending,
+            "a large pair must defer completion beyond the arrival frame");
+        int firstFrameReads = Texture2D.FrameReadPixels;
+        Check(firstFrameReads <= 16384, "first frame has a fixed pixel limit");
+        for (int i = 0; i < 8; i++) identity.TryGetOwner(copied, out id, out name);
+        Check(Texture2D.FrameReadPixels == firstFrameReads,
+            "bind, probe and button calls share the same exhausted frame budget");
+        Owner(identity, copied, "alpha", "alpha display");
+        Check(source.LargestBlock <= 4096 && copied.texture.LargestBlock <= 4096,
+            "temporary pixel allocations stay below one 4096-pixel block");
+        Check(source.BlockPixels == source.Pixels.Length && copied.texture.BlockPixels == copied.texture.Pixels.Length,
+            "resuming a large signature visits each pixel exactly once");
+        long oldReads = source.BlockPixels + copied.texture.BlockPixels;
+        Owner(identity, copied, "alpha", "alpha display");
+        Check(source.BlockPixels + copied.texture.BlockPixels == oldReads, "completed lookups reuse full signatures");
+    }
+
+    private static void CandidateWorkIsBoundedEvenForCachedSamples()
+    {
+        Reset();
+        var identity = new SpriteIdentity();
+        LoadedMod alpha = Mod("alpha");
+        Texture2D wanted = null;
+        for (int i = 0; i < 150; i++)
+        {
+            var texture = new Texture2D(16, 16);
+            texture.Pixels[0].r = (byte)i;
+            alpha.Textures[i.ToString()] = texture;
+            wanted = texture;
+        }
+        Sprite copied = Image(CopyTexture(wanted));
+        string id, name;
+        Check(!identity.TryGetOwner(copied, out id, out name) && identity.IsOwnerLookupPending,
+            "a large candidate set spans frames even when each sample is inexpensive");
+        Check(Texture2D.FrameReadPixels <= 65 * 64, "at most 64 candidate samples run in the first frame");
+        Owner(identity, copied, "alpha", "alpha display");
+        long fullPixels = 0;
+        foreach (Texture2D texture in alpha.Textures.Values) fullPixels += texture.BlockPixels;
+        Check(fullPixels == wanted.Pixels.Length, "sample mismatches avoid full reads of unrelated portraits");
+        alpha.Manifest.Name = "Renamed pack";
+        Texture2D.BeginFrame();
+        Check(!identity.TryGetOwner(copied, out id, out name) && identity.IsOwnerLookupPending,
+            "cached samples cannot bypass the hard 64-candidate step limit");
+        Owner(identity, copied, "alpha", "Renamed pack");
+    }
+
+    private static void PendingOwnershipTracksRegistrationAndCancellation()
+    {
+        Reset();
+        var identity = new SpriteIdentity();
+        var source = new Texture2D(128, 256);
+        LoadedMod alpha = Mod("alpha");
+        alpha.Textures["source"] = source;
+        Sprite copied = Image(CopyTexture(source));
+        string id, name;
+        identity.TryGetOwner(copied, out id, out name);
+        Check(identity.IsOwnerLookupPending, "large lookup has work to cancel");
+        Mod("beta").Textures["new-owner"] = CopyTexture(source);
+        Unknown(identity, copied);
+        ModLoader.RegisteredMods.RemoveAt(1);
+        Texture2D.BeginFrame();
+        identity.Clear();
+        identity.TryGetOwner(copied, out id, out name);
+        Check(identity.IsOwnerLookupPending, "Clear rebuilds prior signatures incrementally");
+        identity.Clear();
+        Check(!identity.IsOwnerLookupPending, "Clear releases the pending hash job");
+        Owner(identity, copied, "alpha", "alpha display");
+
+        // Same count and key, different registered texture: no stale completed owner.
+        alpha.Textures["source"] = new Texture2D(128, 256);
+        Unknown(identity, copied);
+        alpha.Textures["source"] = source;
+        Owner(identity, copied, "alpha", "alpha display");
+
+        var another = Image(CopyTexture(source));
+        identity.Clear();
+        Texture2D.BeginFrame();
+        identity.TryGetOwner(another, out id, out name);
+        another.Destroyed = true;
+        Unknown(identity, another);
+        Check(!identity.IsOwnerLookupPending, "destroyed sprites cancel pending hash work");
+        Owner(identity, copied, "alpha", "alpha display");
+    }
+
+    private static void HashesCoverWideTexturesInRowOrder()
+    {
+        Reset();
+        var identity = new SpriteIdentity();
+        var source = new Texture2D(5001, 3);
+        source.Pixels[4096].g = 113;
+        source.Pixels[10001].b = 221;
+        Mod("wide").Textures["source"] = source;
+        Sprite copied = Image(CopyTexture(source));
+        Owner(identity, copied, "wide", "wide display");
+        Check(source.LargestBlock <= 4096 && source.BlockPixels == source.Pixels.Length,
+            "textures wider than one block preserve row order without large allocations");
+    }
+
+    private static void ByteColorsRoundTripExactly()
+    {
+        bool exact = true;
+        for (int i = 0; i < 256; i++)
+        {
+            var before = new Color32 { r = (byte)i, g = (byte)(255-i), b = (byte)i, a = (byte)i };
+            Color32 after = (Color)before;
+            exact &= before.r == after.r && before.g == after.g && before.b == after.b && before.a == after.a;
+        }
+        Check(exact, "RGBA byte values survive the controlled Color-to-Color32 boundary");
+    }
+
+    private static void TextureReadArgumentFailuresStayLocal()
+    {
+        Reset();
+        var identity = new SpriteIdentity();
+        var source = new Texture2D(32, 32);
+        LoadedMod alpha = Mod("alpha");
+        alpha.Textures["source"] = source;
+        Sprite sampleFailure = Image(CopyTexture(source));
+        sampleFailure.texture.ThrowSampleArgument = true;
+        Unknown(identity, sampleFailure);
+        Check(sampleFailure.texture.SampleReads == 1,
+            "ArgumentException from a readable-flag target sample is isolated");
+        Unknown(identity, sampleFailure);
+        Check(sampleFailure.texture.SampleReads == 1, "failed samples do not throw again on every probe");
+
+        Sprite blockFailure = Image(CopyTexture(source));
+        blockFailure.texture.ThrowBlockArgument = true;
+        Unknown(identity, blockFailure);
+        Check(blockFailure.texture.PixelReads == 1,
+            "ArgumentException during a target full hash is isolated");
+        source.ThrowBlockArgument = true;
+        Unknown(identity, Image(CopyTexture(source)));
+        Check(source.PixelReads == 1, "a registered candidate's block failure stays local");
+        source.ThrowBlockArgument = false;
+        source.updateCount++;
+        Owner(identity, Image(CopyTexture(source)), "alpha", "alpha display");
+
+        source.Unreadable = true;
+        Sprite exact = Image(source);
+        alpha.Sprites["exact-dynamic"] = exact;
+        long reads = source.SampleReads + source.PixelReads;
+        Owner(identity, exact, "alpha", "alpha display");
+        Check(source.SampleReads + source.PixelReads == reads,
+            "unreadable registered objects still resolve through references without reading pixels");
+    }
+
+    private static void PendingWorkReusesRegistrationUntilRefresh()
+    {
+        Reset();
+        var identity = new SpriteIdentity();
+        var source = new Texture2D(256, 512);
+        LoadedMod alpha = Mod("alpha");
+        alpha.Textures["source"] = source;
+        Sprite copied = Image(CopyTexture(source));
+        string id, name;
+        identity.TryGetOwner(copied, out id, out name);
+        int probes = ModLoader.Reads;
+        for (int frame = 0; frame < 3; frame++)
+        {
+            Texture2D.BeginFrame();
+            identity.TryGetOwner(copied, out id, out name);
+        }
+        Check(identity.IsOwnerLookupPending && ModLoader.Reads == probes,
+            "pending frames advance bounded pixels without rebuilding the mod registry snapshot");
+
+        Mod("beta").Sprites["exact"] = copied;
+        Check(identity.TryGetOwner(copied, out id, out name, true) && id == "beta",
+            "explicit action refresh immediately observes a new authoritative registration");
+        Check(!identity.IsOwnerLookupPending, "exact ownership cancels the obsolete partial hash");
+
+        Reset();
+        identity = new SpriteIdentity();
+        alpha = Mod("alpha");
+        alpha.Textures["source"] = source;
+        copied = Image(CopyTexture(source));
+        identity.TryGetOwner(copied, out id, out name);
+        probes = ModLoader.Reads;
+        Time.unscaledTime += 1.1f;
+        Texture2D.BeginFrame();
+        identity.TryGetOwner(copied, out id, out name);
+        Check(ModLoader.Reads == probes + 1, "long-running work periodically checks registration changes");
+
+        // Completion must revalidate even if the next periodic check is not due.
+        Mod("collision").Textures["same-content"] = CopyTexture(source);
+        Unknown(identity, copied);
+    }
+
+    private static void TextureUpdatesInvalidateOwnershipAndPartialHashes()
+    {
+        Reset();
+        var identity = new SpriteIdentity();
+        var source = new Texture2D(128, 256);
+        LoadedMod alpha = Mod("alpha");
+        alpha.Textures["source"] = source;
+        Sprite copied = Image(CopyTexture(source));
+        string id, name;
+        identity.TryGetOwner(copied, out id, out name);
+        Check(identity.IsOwnerLookupPending, "target hash is incomplete before the dynamic update");
+        copied.texture.Pixels[33].g = 137; // Outside the sample and inside the first hash block.
+        copied.texture.updateCount++;
+        Unknown(identity, copied);
+        source.Pixels[33].g = 137;
+        source.updateCount++;
+        Owner(identity, copied, "alpha", "alpha display");
+
+        source.Pixels[34].b = 219;
+        source.updateCount++;
+        Unknown(identity, copied);
+        copied.texture.Pixels[34].b = 219;
+        copied.texture.updateCount++;
+        Owner(identity, copied, "alpha", "alpha display");
+
+        copied.texture.Unreadable = true;
+        int reads = copied.texture.SampleReads + copied.texture.PixelReads;
+        Unknown(identity, copied);
+        Check(copied.texture.SampleReads + copied.texture.PixelReads == reads,
+            "becoming unreadable invalidates a completed result without throwing or reading pixels");
+        copied.texture.Unreadable = false;
+        Owner(identity, copied, "alpha", "alpha display");
+
+        // Change a source already partway through its own hash, not the target's.
+        identity.Clear();
+        while (source.BlockPixels > 0) { source.BlockPixels = 0; }
+        Texture2D.BeginFrame();
+        identity.TryGetOwner(copied, out id, out name);
+        for (int frame = 0; frame < 30 && source.BlockPixels == 0; frame++)
+        {
+            Texture2D.BeginFrame();
+            identity.TryGetOwner(copied, out id, out name);
+        }
+        Check(source.BlockPixels > 0 && identity.IsOwnerLookupPending,
+            "candidate hashing is incomplete before its dynamic update");
+        source.Pixels[33].r ^= 1;
+        source.updateCount++;
+        Unknown(identity, copied);
     }
 }

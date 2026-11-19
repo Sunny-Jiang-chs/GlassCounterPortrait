@@ -12,6 +12,7 @@ internal static class GlassCounterTests
     {
         TestIndependentForeground();
         TestOwnDisplayCopy();
+        TestSecurityDisplayCopies();
         TestVisibilityAndLifetime();
         TestLateAssetsAndFailure();
         TestForcedSortingAndToggle();
@@ -25,6 +26,7 @@ internal static class GlassCounterTests
     {
         var floor = Source("our-floor", 960, 540);
         var portrait = Source("our-adjusted-portrait", 220, 420);
+        portrait.sortingOrder = 2;
         var external = Source("front_counter", 960, 540);
         external.sortingOrder = 7;
         external.color = new Color(.4f, .5f, .6f, .7f);
@@ -43,15 +45,10 @@ internal static class GlassCounterTests
         Check(Near(root.transform.localPosition.z, -.01f) && root.transform.parent == floor.transform,
             "composition is nearer than native z0 while following only our floor anchor");
         SpriteRenderer bottom = Child("counter_floor"), person = Child("counter_portrait"), top = Child("counter_glass");
-        Check(bottom.sortingOrder == 0 && person.sortingOrder == 1 && top.sortingOrder == 2,
-            "private layers order opaque floor then portrait then glass");
-        Check(bottom.maskInteraction == SpriteMaskInteraction.VisibleInsideMask &&
-            person.maskInteraction == SpriteMaskInteraction.VisibleInsideMask && top.maskInteraction == SpriteMaskInteraction.None,
-            "only our floor and portrait use the local mask");
+        CheckMaskedLayers(person);
         GameObject maskHost = Find("glass_counter_portrait.counter_mask");
         SpriteMask mask = maskHost.GetComponent<SpriteMask>();
-        Check(maskHost.transform.parent == root.transform && mask.isCustomRangeActive &&
-            mask.backSortingOrder == -1 && mask.frontSortingOrder == 2,
+        Check(maskHost.transform.parent == root.transform && mask.isCustomRangeActive,
             "mask is scoped inside the private sorting group with explicit internal range");
         Check(mask.sprite.rect.width == 286 && mask.sprite.rect.height == 46 &&
             Near(maskHost.transform.localPosition.x, 0) && Near(maskHost.transform.localPosition.y, .37f),
@@ -146,6 +143,7 @@ internal static class GlassCounterTests
         floor.enabled = true;
         glass.Apply(floor, null);
         Check(root.activeSelf && !Child("counter_portrait").enabled, "floor recovers without customer or rebuilding root");
+        CheckMaskedLayers();
         var nextFloor = Source("new-scene-floor", 960, 540);
         nextFloor.gameObject.scene.handle = 2;
         glass.Apply(nextFloor, null);
@@ -156,6 +154,95 @@ internal static class GlassCounterTests
         glass.Apply(nextFloor, null);
         Check(secondRoot.Destroyed, "destroyed owned anchor clears foreground resources");
         glass.Dispose();
+    }
+
+    private static void TestSecurityDisplayCopies()
+    {
+        var floor = Source("security-floor", 960, 540);
+        var customer = Source("security-customer", 180, 350);
+        customer.sortingOrder = 2;
+        var firstActor = Source("security-first-actor", 180, 350);
+        var secondActor = Source("security-second-actor", 180, 350);
+        firstActor.sortingOrder = secondActor.sortingOrder = 1;
+        firstActor.transform.position = new Vector3(-1, 2, 0);
+        secondActor.transform.position = new Vector3(1, 2, 0);
+        firstActor.color = new Color(.2f, .3f, .4f, .5f);
+        var firstDisplay = AdaptedSecurityDisplay(firstActor, "security-first-display", -.18f);
+        var secondDisplay = AdaptedSecurityDisplay(secondActor, "security-second-display", -.22f);
+        var glass = new GlassCounter();
+        glass.Apply(floor, customer, firstDisplay, secondDisplay);
+
+        SpriteRenderer firstCopy = Child("counter_security_one");
+        SpriteRenderer secondCopy = Child("counter_security_two");
+        SpriteRenderer customerCopy = Child("counter_portrait");
+        Check(firstCopy.enabled && secondCopy.enabled && firstCopy.sprite == firstDisplay.sprite &&
+            secondCopy.sprite == secondDisplay.sprite,
+            "both independently supplied police displays render at once");
+        CheckMaskedLayers(firstCopy, secondCopy, customerCopy);
+        Check(firstCopy.sortingOrder < customerCopy.sortingOrder && secondCopy.sortingOrder < customerCopy.sortingOrder,
+            "both police copies remain behind the normal customer inside the glass");
+        Check(Near(firstCopy.transform.position.x, firstDisplay.transform.position.x) &&
+            Near(firstCopy.transform.position.y, firstDisplay.transform.position.y) &&
+            Near(firstCopy.transform.lossyScale.x, 1.4f) && Near(secondCopy.transform.lossyScale.x, 1.4f),
+            "police copies preserve the adapted world pose and enlarged scale");
+        Check(firstCopy.color.Equals(firstActor.color), "police approach tint is copied independently from the customer");
+
+        Shutter(Vector3.zero, new Vector3(0, 100, 0), new Vector3(0, 100, 0));
+        firstDisplay.sortingOrder = short.MinValue;
+        secondDisplay.sortingOrder = short.MaxValue;
+        glass.Apply(floor, customer, firstDisplay, secondDisplay, true);
+        CheckMaskedLayers(firstCopy, customerCopy, secondCopy);
+        Check(firstCopy.sortingOrder < customerCopy.sortingOrder && customerCopy.sortingOrder < secondCopy.sortingOrder,
+            "forced composition preserves the order of all three sources even at Unity's sorting limits");
+        StoreShutterButton.Instance = null;
+
+        Sprite nextFrame = MakeSprite(190, 360);
+        firstDisplay.sprite = nextFrame;
+        firstDisplay.color = new Color(.8f, .7f, .6f, .4f);
+        secondDisplay.enabled = false;
+        glass.Apply(floor, customer, firstDisplay, secondDisplay);
+        Check(firstCopy.sprite == nextFrame && firstCopy.color.Equals(firstDisplay.color) && !secondCopy.enabled,
+            "animated police frames and fade tint update while an absent second officer is hidden");
+        firstDisplay.gameObject.SetActive(false);
+        glass.Apply(floor, customer, firstDisplay, null);
+        Check(!firstCopy.enabled && !secondCopy.enabled,
+            "leaving officers stop rendering without affecting the customer portrait");
+        CheckMaskedLayers(customerCopy);
+        glass.Dispose();
+    }
+
+    private static void CheckMaskedLayers(params SpriteRenderer[] portraits)
+    {
+        var mask = Find("glass_counter_portrait.counter_mask").GetComponent<SpriteMask>();
+        SpriteRenderer floor = Child("counter_floor"), glass = Child("counter_glass");
+        Check(glass.enabled && glass.gameObject.activeInHierarchy && glass.maskInteraction == SpriteMaskInteraction.None &&
+            floor.sortingOrder < glass.sortingOrder, "the glass stays above the floor with no stencil clipping");
+        foreach (var renderer in portraits.Prepend(floor))
+        {
+            Check(renderer.enabled && renderer.gameObject.activeInHierarchy && renderer.sprite != null &&
+                renderer.maskInteraction == SpriteMaskInteraction.VisibleInsideMask &&
+                renderer.sortingLayerID == mask.backSortingLayerID && renderer.sortingLayerID == mask.frontSortingLayerID &&
+                mask.backSortingOrder < renderer.sortingOrder && renderer.sortingOrder < mask.frontSortingOrder,
+                renderer.gameObject.name + " must be strictly inside the counter mask, got " + renderer.sortingOrder +
+                " between " + mask.backSortingOrder + " and " + mask.frontSortingOrder);
+        }
+        foreach (var portrait in portraits)
+            Check(floor.sortingOrder < portrait.sortingOrder && portrait.sortingOrder < glass.sortingOrder,
+                portrait.gameObject.name + " must be drawn between the floor and the glass");
+    }
+
+    private static SpriteRenderer AdaptedSecurityDisplay(SpriteRenderer source, string name, float offsetY)
+    {
+        var host = new GameObject(name);
+        host.transform.SetParent(source.transform, false);
+        host.transform.localPosition = new Vector3(0f, offsetY, 0f);
+        host.transform.localScale = new Vector3(1.4f, 1.4f, 1f);
+        var display = host.AddComponent<SpriteRenderer>();
+        display.sprite = source.sprite;
+        display.color = source.color;
+        display.sortingOrder = source.sortingOrder;
+        display.enabled = true;
+        return display;
     }
 
     private static void TestLateAssetsAndFailure()

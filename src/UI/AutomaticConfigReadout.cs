@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
+using UnityEngine;
 
 namespace GlassCounterPortrait
 {
@@ -32,7 +33,39 @@ namespace GlassCounterPortrait
             // without notification, so refresh after those actions have completed.
             __result.Get("reset")?.OnClick(refreshAll);
             __result.Get("apply")?.OnClick(refreshAll);
+            AddResetAllButton(__result);
             refreshAll();
+        }
+
+        private static void AddResetAllButton(CustomUIWindow window)
+        {
+            CustomUIManager manager = CustomUIManager.Instance;
+            if (manager == null) return;
+
+            const string statusId = "reset_all_portraits_status";
+            bool confirming = false;
+            CustomUIElement status = null;
+            Action reset = () =>
+            {
+                if (!window.IsAlive || status == null || !status.IsAlive) return;
+                if (!confirming)
+                {
+                    confirming = true;
+                    status.SetText("将清除所有存档共用的立绘调整。再点一次确认，关闭窗口取消。");
+                    return;
+                }
+                confirming = false;
+                bool saved = Core.Runtime != null
+                    ? Core.Runtime.ResetAllPortraitAdjustments()
+                    : ProfilePersistence.ResetAllOnDisk(message => Debug.LogWarning("[" + Core.Id + "] " + message));
+                status.SetText(saved ? "所有立绘已恢复自动适配。" : "立绘调整未能保存。请查看日志后重试。");
+            };
+
+            var builder = new CustomUIBuilder(manager, window);
+            builder.AddSeparator()
+                .AddButton("重置所有调整过的立绘至自动", reset, "reset_all_portraits")
+                .AddLabel("", statusId);
+            status = window.Get(statusId);
         }
 
         private static void Bind(CustomUIWindow window, string key, string caption, bool signed,

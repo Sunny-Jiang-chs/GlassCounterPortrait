@@ -1,7 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <ItemGroup>
-    <Compile Include="../src/Visuals/PortraitContentBounds.cs" />
-    <Compile Include="AlphaTests.cs" />
-    <Compile Include="Shims/AlphaShims.cs" />
-  </ItemGroup>
-</Project>

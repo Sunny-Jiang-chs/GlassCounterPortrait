@@ -12,7 +12,25 @@ namespace HarmonyLib
 
 namespace GlassCounterPortrait
 {
-    internal static class Core { public const string Id = "glass_counter_portrait"; }
+    internal static class Core
+    {
+        public const string Id = "glass_counter_portrait";
+        public static PortraitRuntime Runtime;
+    }
+
+    internal sealed class PortraitRuntime
+    {
+        public bool ResetResult = true;
+        public int ResetCalls;
+        public bool ResetAllPortraitAdjustments() { ResetCalls++; return ResetResult; }
+    }
+
+    internal static class ProfilePersistence
+    {
+        public static int ResetCalls;
+        public static bool ResetResult = true;
+        public static bool ResetAllOnDisk(Action<string> warn) { ResetCalls++; return ResetResult; }
+    }
 }
 
 public sealed class ModManifest { public string ID; }
@@ -30,6 +48,40 @@ public sealed class CustomUIWindow
     {
         CustomUIElement element;
         return Elements.TryGetValue(key, out element) ? element : null;
+    }
+}
+
+public sealed class CustomUIManager
+{
+    public static CustomUIManager Instance;
+}
+
+public sealed class CustomUIBuilder
+{
+    private readonly CustomUIWindow window;
+    public static int AddedButtons;
+    public static int AddedSeparators;
+    public static int AddedLabels;
+
+    public CustomUIBuilder(CustomUIManager manager, CustomUIWindow target) { window = target; }
+    public CustomUIBuilder AddSeparator(string id = null, int verticalPadding = 0)
+    { AddedSeparators++; return this; }
+    public CustomUIBuilder AddButton(string text, Action onClick, string id = null)
+    {
+        AddedButtons++;
+        window.Elements[id] = new CustomUIElement { Text = text };
+        window.Get(id).OnClick(onClick);
+        return this;
+    }
+    public CustomUIBuilder AddLabel(string text, string id = null)
+    { AddedLabels++; window.Elements[id] = new CustomUIElement { Text = text }; return this; }
+}
+
+namespace UnityEngine
+{
+    public static class Debug
+    {
+        public static void LogWarning(string message) { }
     }
 }
 

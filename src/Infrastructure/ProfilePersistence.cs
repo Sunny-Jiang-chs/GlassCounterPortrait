@@ -10,10 +10,18 @@ namespace GlassCounterPortrait
         private string lastSaved;
         private string damagedOriginal;
         private bool readFailed;
+        private bool resetPending;
         public readonly ProfileStore Store = new ProfileStore();
         public bool Dirty { get; private set; }
 
         public ProfilePersistence(Action<string> warn) { this.warn = warn; }
+
+        public static bool ResetAllOnDisk(Action<string> warn)
+        {
+            var persistence = new ProfilePersistence(warn);
+            persistence.Load();
+            return persistence.ResetAll();
+        }
 
         public void Load()
         {
@@ -46,13 +54,22 @@ namespace GlassCounterPortrait
 
         public void MarkDirty() { Dirty = true; }
 
+        public bool ResetAll()
+        {
+            Store.ResetAll();
+            if (readFailed) return false;
+            resetPending = true;
+            MarkDirty();
+            return Flush();
+        }
+
         public bool Flush()
         {
             if (!Dirty || readFailed) return !Dirty;
             try
             {
                 string next = Store.ToJson();
-                if (damagedOriginal == null && next == lastSaved)
+                if (!resetPending && damagedOriginal == null && next == lastSaved)
                 {
                     Dirty = false;
                     return true;
@@ -62,9 +79,11 @@ namespace GlassCounterPortrait
                     ModHelper.WriteModDataFileText(Core.Id, "portrait-profiles.recovered-original.json", damagedOriginal);
                     damagedOriginal = null;
                 }
-                if (!string.IsNullOrEmpty(lastSaved))
-                    ModHelper.WriteModDataFileText(Core.Id, BackupName, lastSaved);
+                // A pre-reset backup must not resurrect the old adjustments.
+                if (resetPending || !string.IsNullOrEmpty(lastSaved))
+                    ModHelper.WriteModDataFileText(Core.Id, BackupName, resetPending ? next : lastSaved);
                 ModHelper.WriteModDataFileText(Core.Id, FileName, next);
+                resetPending = false;
                 lastSaved = next;
                 Dirty = false;
                 return true;

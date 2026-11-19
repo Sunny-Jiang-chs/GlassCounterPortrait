@@ -5,21 +5,25 @@ using Object = UnityEngine.Object;
 namespace GlassCounterPortrait
 {
     [DefaultExecutionOrder(1000)]
-    public sealed class PortraitRuntime : MonoBehaviour
+    public sealed partial class PortraitRuntime : MonoBehaviour
     {
         private ModLog log;
         private ProfilePersistence persistence;
         private readonly SpriteIdentity identities = new SpriteIdentity();
-        private readonly PortraitContentBounds contentBounds = new PortraitContentBounds();
+        private readonly PortraitAnimation animation = new PortraitAnimation();
         private readonly StoreArtGeometry storeGeometry = new StoreArtGeometry();
         private GlassCounter glass;
         private FloorBackdrop floor;
         private PortraitViewBounds viewBounds;
-        private PortraitAutoPlacement autoPlacement;
         private StoreUIManager store;
         private SpriteRenderer source;
         private SpriteRenderer display;
+        private readonly SecurityPortrait securityOne = new SecurityPortrait();
+        private readonly SecurityPortrait securityTwo = new SecurityPortrait();
         private Sprite activeSprite;
+        private Sprite sourceFrame;
+        private Sprite canvasSprite;
+        private bool allowBatch;
         private Sprite presentedSprite;
         private IPortraitExtension extension;
         private string extensionId;
@@ -30,9 +34,13 @@ namespace GlassCounterPortrait
         private MaterialPropertyBlock properties;
         private PortraitProfile profile;
         private string imageKey;
+        private bool temporaryChoice;
+        private bool warnedImageIdentity, warnedOwnerLookup;
         private string portraitModId;
         private string portraitModName;
+        private bool portraitOwnerPending;
         private float nextOwnerProbe;
+        private int lastOwnerProbeFrame = -1;
         private bool originalForceOff;
         private bool originalHintsActive;
         private bool hintsHidden;
@@ -47,10 +55,17 @@ namespace GlassCounterPortrait
         private Vector3 originalCameraPosition, appliedCameraPosition;
         private float originalCameraSize, appliedCameraSize;
         private bool ownsCameraFrame;
-        private bool warnedAutoPlacement;
         private float saveAfter;
         private int lastWidth, lastHeight;
         private IDisposable visualLease;
+
+        private sealed class SecurityPortrait
+        {
+            public GenericClientMono actor;
+            public SpriteRenderer source;
+            public SpriteRenderer display;
+            public bool originalForceOff;
+        }
 
         private bool CanShareVisuals()
         {
@@ -68,7 +83,7 @@ namespace GlassCounterPortrait
                 extensionId != PortraitExtensions.CurrentId || source == null ||
                 StoreClientMono.Instance == null || StoreClientMono.Instance.image != source ||
                 !source.enabled || !source.gameObject.activeInHierarchy ||
-                source.sprite != activeSprite || originalForceOff || !source.forceRenderingOff ||
+                source.sprite != sourceFrame || originalForceOff || !source.forceRenderingOff ||
                 display == null || display.sprite != presentedSprite ||
                 !display.enabled || !display.gameObject.activeInHierarchy) return null;
             return display;
@@ -78,7 +93,7 @@ namespace GlassCounterPortrait
         {
             if (!CanShareVisuals() || source == null ||
                 StoreClientMono.Instance == null || StoreClientMono.Instance.image != source ||
-                !source.enabled || !source.gameObject.activeInHierarchy || source.sprite != activeSprite ||
+                !source.enabled || !source.gameObject.activeInHierarchy || source.sprite != sourceFrame ||
                 originalForceOff || !source.forceRenderingOff || display == null ||
                 display.sprite != presentedSprite || !display.enabled || !display.gameObject.activeInHierarchy ||
                 (extension != null && (!ReferenceEquals(extension, PortraitExtensions.Current) ||
@@ -135,15 +150,16 @@ namespace GlassCounterPortrait
                 Tick();
                 // Compose only after this frame's fitting, pointer edits and
                 // visibility cleanup have settled, including Tick's early exits.
-                glass?.Apply(floor?.Display, display, Core.ForceCompatibility);
+                glass?.Apply(floor?.Display, display, securityOne.display, securityTwo.display,
+                    Core.ForceCompatibility);
             }
             catch (Exception e)
             {
                 faulted = true;
-                try { EndSession(); ReleasePortrait(); } catch (Exception cleanup) { log.Error(cleanup); }
+                try { EndSession(); ReleasePortrait(); ReleaseSecurityPortraits(); } catch (Exception cleanup) { log.Error(cleanup); }
                 // The glass remains independent of portrait editing. Clear a
                 // failed portrait immediately instead of retaining its last frame.
-                glass?.Apply(floor?.Display, null, Core.ForceCompatibility);
+                glass?.Apply(floor?.Display, null, null, null, Core.ForceCompatibility);
                 log.Error("立绘调整已恢复原版操作，避免影响交易：" + e);
             }
         }
@@ -158,17 +174,15 @@ namespace GlassCounterPortrait
             {
                 EndSession();
                 ReleasePortrait();
+                ReleaseSecurityPortraits();
                 if (glass != null) glass.Dispose();
                 if (floor != null) floor.Dispose();
                 identities.Clear();
-                contentBounds.Clear();
                 storeGeometry.Clear();
                 store = current;
                 viewBounds = store == null ? null : new PortraitViewBounds(store, storeGeometry);
-                autoPlacement = store == null ? null : new PortraitAutoPlacement(store, contentBounds, viewBounds, storeGeometry);
                 faulted = false;
                 awaitingExit = false;
-                warnedAutoPlacement = false;
                 glass = store == null ? null : new GlassCounter(message => log.Warning(message));
                 floor = store == null ? null : new FloorBackdrop(message => log.Warning(message));
             }
@@ -206,19 +220,35 @@ namespace GlassCounterPortrait
                 string nextExtensionId;
                 PortraitPresentation nextPresentation;
                 ResolvePresentation(next, out nextExtension, out nextExtensionId, out nextPresentation);
-                Sprite nextPresented = nextPresentation == null ? next.sprite : nextPresentation.Sprite;
-                if (source != next || activeSprite != next.sprite || display == null ||
-                    presentedSprite != nextPresented || !ReferenceEquals(extension, nextExtension) ||
+                Sprite frame = next.sprite;
+                bool nextAllowBatch = allowBatch;
+                Sprite nextIdentity = source == next && sourceFrame == frame && activeSprite != null &&
+                    Time.unscaledTime < nextOwnerProbe ? activeSprite : animation.ResolveIdentity(next, out nextAllowBatch);
+                Sprite nextPresented = nextPresentation == null ? frame : nextPresentation.Sprite;
+                Sprite nextCanvas = nextPresented == frame ? nextIdentity : nextPresented;
+                if (source != next || activeSprite != nextIdentity || display == null ||
+                    canvasSprite != nextCanvas || !ReferenceEquals(extension, nextExtension) ||
                     extensionId != nextExtensionId || !SameFraming(presentation, nextPresentation))
                 {
                     EndSession();
                     ReleasePortrait();
-                    BindPortrait(next, nextExtension, nextExtensionId, nextPresentation);
+                    BindPortrait(next, nextIdentity, nextCanvas, nextAllowBatch, nextExtension, nextExtensionId, nextPresentation);
                 }
-                else presentation = nextPresentation;
-                if (Time.unscaledTime >= nextOwnerProbe) RefreshPortraitOwner();
+                else
+                {
+                    presentation = nextPresentation;
+                    sourceFrame = frame;
+                    presentedSprite = nextPresented;
+                    if (allowBatch != nextAllowBatch) nextOwnerProbe = 0f;
+                    allowBatch = nextAllowBatch;
+                }
+                if (lastOwnerProbeFrame != Time.frameCount &&
+                    (portraitOwnerPending || Time.unscaledTime >= nextOwnerProbe)) RefreshPortraitOwner();
                 SyncDisplay();
             }
+
+            SyncSecurityPortrait(securityOne, store.secGameObject);
+            SyncSecurityPortrait(securityTwo, store.secGameObject2);
 
             if (!store.isMagnifyingMode || store.isShootingMode || store.isShot)
             {
@@ -305,19 +335,22 @@ namespace GlassCounterPortrait
                 Mathf.Approximately(a.width, b.width) && Mathf.Approximately(a.height, b.height);
         }
 
-        private void BindPortrait(SpriteRenderer next, IPortraitExtension provider,
+        private void BindPortrait(SpriteRenderer next, Sprite identitySprite, Sprite canvas, bool batch, IPortraitExtension provider,
             string providerId, PortraitPresentation nextPresentation)
         {
-            string key = identities.Get(next.sprite);
+            string key = GetImageKey(identitySprite);
             source = next;
-            activeSprite = next.sprite;
+            activeSprite = identitySprite;
+            sourceFrame = next.sprite;
+            canvasSprite = canvas;
+            allowBatch = batch;
             extension = provider;
             extensionId = providerId;
             presentation = nextPresentation;
-            presentedSprite = presentation == null ? activeSprite : presentation.Sprite;
+            presentedSprite = presentation == null ? next.sprite : presentation.Sprite;
             // Different occlusion layouts need independent preferences. Never
             // overwrite a base-mod adjustment when an optional window is on.
-            if (presentation != null)
+            if (key != null && presentation != null)
                 key = "layout:" + extensionId.Length + ":" + extensionId + ":" +
                     presentation.Variant.Length + ":" + presentation.Variant + ":" + key;
             imageKey = key;
@@ -331,7 +364,28 @@ namespace GlassCounterPortrait
             display = visual.AddComponent<SpriteRenderer>();
             properties = new MaterialPropertyBlock();
             source.forceRenderingOff = true;
-            SyncDisplay();
+        }
+
+        private string GetImageKey(Sprite sprite)
+        {
+            try
+            {
+                string key = identities.Get(sprite);
+                warnedImageIdentity = false;
+                return key;
+            }
+            catch (Exception error) when (error is UnityException || error is ArgumentException ||
+                error is InvalidOperationException)
+            {
+                // Stable identity is optional for displaying and editing a dynamic
+                // image. Never persist an invented key when its pixels are unavailable.
+                if (!warnedImageIdentity)
+                {
+                    warnedImageIdentity = true;
+                    log.Warning("当前立绘无法生成保存标识，本次显示仍可调整，但单图调整暂不保存：" + error.Message);
+                }
+                return null;
+            }
         }
 
         private void BeginSession()
@@ -359,7 +413,7 @@ namespace GlassCounterPortrait
                 hintsHidden = true;
             }
             toolbar.SetScale(profile.Scale);
-            toolbar.SetModState(portraitModName);
+            toolbar.SetModState(portraitModName, portraitOwnerPending);
             ApplyObserverFraming();
             previousMouse = Input.mousePosition;
             dragging = false;
@@ -368,25 +422,10 @@ namespace GlassCounterPortrait
 
         private void SyncDisplay()
         {
-            if (automatic && autoPlacement != null)
+            if (automatic)
             {
-                PortraitProfile fitted;
-                if (!autoPlacement.TryCreate(source, Core.AutomaticScale, presentedSprite, out fitted))
-                {
-                    fitted = PortraitProfile.Default;
-                    if (!warnedAutoPlacement)
-                    {
-                        warnedAutoPlacement = true;
-                        log.Warning("该立绘暂未通过柜台自动适配检查，已保留原始比例和位置；原因：" +
-                            autoPlacement.LastFailureReason + "；场景恢复兼容后会自动重试。");
-                    }
-                }
-                else
-                {
-                    warnedAutoPlacement = false;
-                    fitted = new PortraitProfile(fitted.Scale,
-                        fitted.OffsetX + Core.AutomaticOffsetX, fitted.OffsetY + Core.AutomaticOffsetY);
-                }
+                PortraitProfile fitted = PortraitAutoPlacement.Create(Core.AutomaticScale,
+                    Core.AutomaticOffsetX, Core.AutomaticOffsetY);
                 bool scaleChanged = !Mathf.Approximately(profile.Scale, fitted.Scale);
                 profile = fitted;
                 if (scaleChanged && toolbar != null) toolbar.SetScale(profile.Scale);
@@ -409,9 +448,84 @@ namespace GlassCounterPortrait
             properties.SetTexture("_AlphaTex", splitAlpha != null ? splitAlpha : Texture2D.whiteTexture);
             properties.SetFloat("_EnableExternalAlpha", splitAlpha != null ? 1f : 0f);
             display.SetPropertyBlock(properties);
-            Vector3 size = presentedSprite.bounds.size;
-            display.transform.localPosition = new Vector3(profile.OffsetX * size.x, profile.OffsetY * size.y, 0f);
+            Vector3 size = canvasSprite.bounds.size;
+            display.transform.localPosition = new Vector3(profile.OffsetX * size.x,
+                profile.OffsetY * size.y, 0f);
             display.transform.localScale = new Vector3(profile.Scale, profile.Scale, 1f);
+        }
+
+        private void SyncSecurityPortrait(SecurityPortrait tracked, GenericClientMono actor)
+        {
+            SpriteRenderer next = actor == null ? null : actor.image;
+            if (!ReferenceEquals(tracked.actor, actor) || tracked.source != next)
+                ReleaseSecurityPortrait(tracked);
+
+            if (actor == null || !actor.gameObject.activeInHierarchy)
+            {
+                ReleaseSecurityPortrait(tracked);
+                return;
+            }
+            if (next == null || !next.gameObject.activeInHierarchy)
+            {
+                ReleaseSecurityPortrait(tracked);
+                return;
+            }
+
+            if (tracked.source == null)
+            {
+                if (next.forceRenderingOff) return;
+                tracked.actor = actor;
+                tracked.source = next;
+                tracked.originalForceOff = next.forceRenderingOff;
+                var visual = new GameObject(Core.Id + ".security_portrait");
+                visual.hideFlags = HideFlags.DontSave;
+                visual.layer = next.gameObject.layer;
+                visual.transform.SetParent(next.transform, false);
+                tracked.display = visual.AddComponent<SpriteRenderer>();
+                next.forceRenderingOff = true;
+            }
+
+            if (tracked.source.sprite == null)
+            {
+                tracked.display.enabled = false;
+                return;
+            }
+
+            SpriteRenderer sourceImage = tracked.source;
+            SpriteRenderer displayImage = tracked.display;
+            displayImage.sprite = sourceImage.sprite;
+            displayImage.color = sourceImage.color;
+            displayImage.flipX = sourceImage.flipX;
+            displayImage.flipY = sourceImage.flipY;
+            displayImage.sortingOrder = sourceImage.sortingOrder;
+            displayImage.enabled = sourceImage.enabled && !tracked.originalForceOff;
+            PortraitProfile fitted = PortraitAutoPlacement.Create(Core.AutomaticScale,
+                Core.AutomaticOffsetX, Core.AutomaticOffsetY);
+            Vector3 size = sourceImage.sprite.bounds.size;
+            displayImage.transform.localPosition = new Vector3(fitted.OffsetX * size.x,
+                fitted.OffsetY * size.y, 0f);
+            displayImage.transform.localScale = new Vector3(fitted.Scale, fitted.Scale, 1f);
+        }
+
+        private void ReleaseSecurityPortrait(SecurityPortrait tracked)
+        {
+            if (tracked.display != null)
+            {
+                tracked.display.enabled = false;
+                Object.Destroy(tracked.display.gameObject);
+            }
+            if (tracked.source != null && tracked.source.forceRenderingOff)
+                tracked.source.forceRenderingOff = tracked.originalForceOff;
+            tracked.actor = null;
+            tracked.source = null;
+            tracked.display = null;
+            tracked.originalForceOff = false;
+        }
+
+        private void ReleaseSecurityPortraits()
+        {
+            ReleaseSecurityPortrait(securityOne);
+            ReleaseSecurityPortrait(securityTwo);
         }
 
         private void HandlePointer()
@@ -434,7 +548,7 @@ namespace GlassCounterPortrait
                 dragging = world.x >= bounds.min.x && world.x <= bounds.max.x
                     && world.y >= bounds.min.y && world.y <= bounds.max.y;
             }
-            Vector3 size = presentedSprite.bounds.size;
+            Vector3 size = canvasSprite.bounds.size;
             if (size.x <= .0001f || size.y <= .0001f) return;
             if (dragging && Input.GetMouseButton(0))
             {
@@ -470,7 +584,7 @@ namespace GlassCounterPortrait
         {
             // Keep at least a small part of the image within the view, even after
             // long drags. The reset button remains outside the portrait transform.
-            Vector3 size = presentedSprite.bounds.size;
+            Vector3 size = canvasSprite.bounds.size;
             Vector3 lowWorld = PointerWorld(new Vector2(
                 LetterboxManager.GameAreaX, LetterboxManager.GameAreaY));
             Vector3 highWorld = PointerWorld(new Vector2(
@@ -491,7 +605,7 @@ namespace GlassCounterPortrait
             }
             Vector3 low = source.transform.InverseTransformPoint(lowWorld);
             Vector3 high = source.transform.InverseTransformPoint(highWorld);
-            Bounds b = presentedSprite.bounds;
+            Bounds b = canvasSprite.bounds;
             float left = source.flipX ? -b.max.x : b.min.x;
             float right = source.flipX ? -b.min.x : b.max.x;
             float bottom = source.flipY ? -b.max.y : b.min.y;
@@ -504,48 +618,92 @@ namespace GlassCounterPortrait
                 (Mathf.Max(low.y, high.y) - marginY - bottom * scale) / size.y);
             if (Mathf.Approximately(scale, profile.Scale) && Mathf.Approximately(x, profile.OffsetX)
                 && Mathf.Approximately(y, profile.OffsetY)) return;
-            profile = persistence.Store.Set(imageKey, scale, x, y);
+            profile = SaveImageProfile(scale, x, y);
             automatic = false;
-            persistence.MarkDirty();
             saveAfter = Time.unscaledTime + .6f;
             SyncDisplay();
             toolbar.SetScale(profile.Scale);
-            toolbar.SetModState(portraitModName);
+            toolbar.SetModState(portraitModName, portraitOwnerPending);
         }
 
         private void ResetCurrent()
         {
             if (!session) return;
-            persistence.Store.UseAutomatic(imageKey);
+            if (imageKey == null) temporaryChoice = true;
+            else
+            {
+                persistence.Store.UseAutomatic(imageKey);
+                persistence.MarkDirty();
+            }
             automatic = true;
             profile = PortraitProfile.Default;
-            persistence.MarkDirty();
             saveAfter = Time.unscaledTime;
             dragging = false;
             SyncDisplay();
             toolbar.SetScale(profile.Scale);
-            toolbar.SetModState(portraitModName);
+            toolbar.SetModState(portraitModName, portraitOwnerPending);
         }
 
         private void ResolveCurrentProfile()
         {
-            automatic = !persistence.Store.TryResolve(imageKey, portraitModId, out profile);
+            if (imageKey == null)
+            {
+                if (temporaryChoice) return;
+                automatic = !persistence.Store.TryGetModProfile(portraitModId, out profile);
+            }
+            else automatic = !persistence.Store.TryResolve(imageKey, portraitModId, out profile);
             if (automatic) profile = PortraitProfile.Default;
         }
 
-        private bool RefreshPortraitOwner()
+        private PortraitProfile SaveImageProfile(float scale, float x, float y)
         {
-            string owner, name;
-            identities.TryGetOwner(presentedSprite, out owner, out name);
+            if (imageKey == null)
+            {
+                temporaryChoice = true;
+                return new PortraitProfile(scale, x, y);
+            }
+            PortraitProfile saved = persistence.Store.Set(imageKey, scale, x, y);
+            persistence.MarkDirty();
+            return saved;
+        }
+
+        private bool RefreshPortraitOwner(bool forceRefresh = false)
+        {
+            string owner = null, name = null;
+            bool pending = false;
+            try
+            {
+                if (allowBatch || presentedSprite != sourceFrame)
+                {
+                    identities.TryGetOwner(canvasSprite, out owner, out name, forceRefresh);
+                    pending = identities.IsOwnerLookupPending;
+                }
+                warnedOwnerLookup = false;
+            }
+            catch (Exception error) when (error is UnityException || error is ArgumentException ||
+                error is InvalidOperationException)
+            {
+                // Ownership only gates mod-wide preferences. A foreign texture
+                // read failure must not stop the portrait or its editor.
+                owner = name = null;
+                if (!warnedOwnerLookup)
+                {
+                    warnedOwnerLookup = true;
+                    log.Warning("当前立绘来源暂无法识别，整包调整暂不可用；单图调整继续可用：" + error.Message);
+                }
+            }
             bool changed = !string.Equals(portraitModId, owner, StringComparison.Ordinal);
             bool renamed = !string.Equals(portraitModName, name, StringComparison.Ordinal);
+            bool pendingChanged = portraitOwnerPending != pending;
             portraitModId = owner;
             portraitModName = name;
+            portraitOwnerPending = pending;
             nextOwnerProbe = Time.unscaledTime + 1f;
+            lastOwnerProbeFrame = Time.frameCount;
             if (changed) ResolveCurrentProfile();
-            if ((changed || renamed) && toolbar != null)
+            if ((changed || renamed || pendingChanged) && toolbar != null)
             {
-                toolbar.SetModState(portraitModName);
+                toolbar.SetModState(portraitModName, portraitOwnerPending);
                 toolbar.SetScale(profile.Scale);
             }
             return changed;
@@ -554,16 +712,19 @@ namespace GlassCounterPortrait
         private void ApplyToMod()
         {
             if (!session) return;
+            if (source == null || source.sprite != sourceFrame ||
+                animation.ResolveIdentity(source, out bool batch) != activeSprite ||
+                (!batch && presentedSprite == sourceFrame)) { toolbar.ShowModUnavailable(); return; }
             // Resolve the actual displayed artwork again at the moment of the
             // action. Never infer bulk ownership from a cached key or customer ID.
-            bool changed = RefreshPortraitOwner();
+            bool changed = RefreshPortraitOwner(true);
             SyncDisplay();
-            if (changed || string.IsNullOrEmpty(portraitModId))
+            if (portraitOwnerPending)
             {
-                toolbar.ShowModUnavailable();
+                toolbar.SetModState(portraitModName, true);
                 return;
             }
-            if (automatic && warnedAutoPlacement)
+            if (changed || string.IsNullOrEmpty(portraitModId))
             {
                 toolbar.ShowModUnavailable();
                 return;
@@ -572,6 +733,7 @@ namespace GlassCounterPortrait
             // A newer mod revision supersedes every earlier choice from that
             // owner, including images that have not been encountered this run.
             persistence.Store.ApplyToMod(portraitModId, profile.Scale, profile.OffsetX, profile.OffsetY);
+            temporaryChoice = false;
             ResolveCurrentProfile();
             persistence.MarkDirty();
             saveAfter = Time.unscaledTime;
@@ -584,17 +746,13 @@ namespace GlassCounterPortrait
         private void UseOriginalSize()
         {
             if (!session) return;
-            PortraitProfile fitted;
-            if (autoPlacement == null || !autoPlacement.TryCreate(source, 1f, presentedSprite, out fitted))
-                fitted = PortraitProfile.Default;
-            profile = persistence.Store.Set(imageKey, fitted.Scale, fitted.OffsetX, fitted.OffsetY);
+            profile = SaveImageProfile(1f, 0f, 0f);
             automatic = false;
-            persistence.MarkDirty();
             saveAfter = Time.unscaledTime;
             dragging = false;
             SyncDisplay();
             toolbar.SetScale(profile.Scale);
-            toolbar.SetModState(portraitModName);
+            toolbar.SetModState(portraitModName, portraitOwnerPending);
         }
 
         private void RequestExit()
@@ -665,15 +823,20 @@ namespace GlassCounterPortrait
             source = null;
             display = null;
             activeSprite = null;
+            sourceFrame = canvasSprite = null;
+            allowBatch = false;
             presentedSprite = null;
             extension = null;
             extensionId = null;
             presentation = null;
             properties = null;
             imageKey = null;
+            temporaryChoice = false;
             portraitModId = null;
             portraitModName = null;
+            portraitOwnerPending = false;
             nextOwnerProbe = 0f;
+            lastOwnerProbeFrame = -1;
             profile = null;
             automatic = false;
         }
@@ -696,14 +859,13 @@ namespace GlassCounterPortrait
             visualLease = null;
             EndSession();
             ReleasePortrait();
+            ReleaseSecurityPortraits();
             if (glass != null) glass.Dispose();
             glass = null;
             if (floor != null) floor.Dispose();
             floor = null;
             identities.Clear();
-            contentBounds.Clear();
             storeGeometry.Clear();
-            autoPlacement = null;
             persistence.Flush();
         }
     }

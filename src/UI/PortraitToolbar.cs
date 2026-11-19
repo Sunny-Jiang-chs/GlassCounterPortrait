@@ -92,11 +92,12 @@ namespace GlassCounterPortrait
             if (IsAlive) scaleLabel.SetText("当前：" + Mathf.RoundToInt(scale * 100f) + "%");
         }
 
-        public void SetModState(string modName)
+        public void SetModState(string modName, bool pending = false)
         {
             if (!IsAlive) return;
-            applyModButton.SetInteractable(!string.IsNullOrEmpty(modName));
-            modLabel.SetText(string.IsNullOrEmpty(modName) ? "无法确认立绘来源\n仍可单独调整当前图片" :
+            applyModButton.SetInteractable(!pending && !string.IsNullOrEmpty(modName));
+            modLabel.SetText(pending ? "立绘来源：识别中\n仍可单独调整当前图片" :
+                string.IsNullOrEmpty(modName) ? "无法确认立绘来源\n仍可单独调整当前图片" :
                 "立绘来源：" + ShortName(modName) + "\n整包应用会覆盖该包旧调整");
         }
 

@@ -20,7 +20,8 @@ public sealed class LoadedMod
 public static class ModLoader
 {
     public static readonly List<LoadedMod> RegisteredMods = new List<LoadedMod>();
-    public static List<LoadedMod> Mods { get { return new List<LoadedMod>(RegisteredMods); } }
+    public static int Reads;
+    public static List<LoadedMod> Mods { get { Reads++; return new List<LoadedMod>(RegisteredMods); } }
 }
 
 namespace UnityEngine
@@ -51,7 +52,14 @@ namespace UnityEngine
         public int width, height;
         public Color32[] Pixels;
         public bool Unreadable;
+        public bool isReadable { get { return !Unreadable; } }
+        public uint updateCount;
+        public bool ThrowSampleArgument, ThrowBlockArgument;
         public int PixelReads;
+        public int SampleReads, WholeReads, LargestBlock;
+        public long BlockPixels;
+        public static int FrameReadPixels;
+        public static void BeginFrame() { Time.frameCount++; Time.unscaledTime += 1f / 60f; FrameReadPixels = 0; }
         public Texture2D(int width = 16, int height = 16, TextureFormat format = TextureFormat.RGBA32,
             bool mipmap = false, bool linear = true)
         {
@@ -63,9 +71,33 @@ namespace UnityEngine
         public void ReadPixels(Rect rect, int x, int y, bool recalculate) { throw new NotSupportedException(); }
         public Color32[] GetPixels32()
         {
+            WholeReads++;
             PixelReads++;
             if (Unreadable || Destroyed) throw new UnityException();
             return (Color32[])Pixels.Clone();
+        }
+        public Color GetPixel(int x, int y, int mip)
+        {
+            SampleReads++;
+            FrameReadPixels++;
+            if (ThrowSampleArgument) throw new ArgumentException("Texture is not readable.");
+            if (Unreadable || Destroyed) throw new UnityException();
+            return Pixels[y * width + x];
+        }
+        public Color[] GetPixels(int x, int y, int blockWidth, int blockHeight, int mip)
+        {
+            PixelReads++;
+            int count = blockWidth * blockHeight;
+            FrameReadPixels += count;
+            BlockPixels += count;
+            LargestBlock = Math.Max(LargestBlock, count);
+            if (ThrowBlockArgument) throw new ArgumentException("Texture is not readable.");
+            if (Unreadable || Destroyed) throw new UnityException();
+            var result = new Color[count];
+            for (int row = 0; row < blockHeight; row++)
+                for (int col = 0; col < blockWidth; col++)
+                    result[row * blockWidth + col] = Pixels[(y + row) * width + x + col];
+            return result;
         }
     }
 
@@ -89,7 +121,17 @@ namespace UnityEngine
         public float x, y;
         public Vector2(float x, float y) { this.x = x; this.y = y; }
     }
-    public struct Color32 { public byte r, g, b, a; }
+    public struct Color32
+    {
+        public byte r, g, b, a;
+        public static implicit operator Color(Color32 value)
+        { return new Color { r = value.r / 255f, g = value.g / 255f, b = value.b / 255f, a = value.a / 255f }; }
+        public static implicit operator Color32(Color value)
+        { return new Color32 { r = Byte(value.r), g = Byte(value.g), b = Byte(value.b), a = Byte(value.a) }; }
+        private static byte Byte(float value) { return (byte)Math.Round(Math.Clamp(value, 0f, 1f) * 255f); }
+    }
+    public struct Color { public float r, g, b, a; }
+    public static class Time { public static int frameCount; public static float unscaledTime; }
     public enum TextureFormat { RGBA32 }
     public enum RenderTextureFormat { ARGB32 }
     public enum RenderTextureReadWrite { Linear }

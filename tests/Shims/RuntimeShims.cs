@@ -4,6 +4,7 @@ using System.Collections.Generic;
 
 namespace UnityEngine
 {
+    public class UnityException : Exception { public UnityException(string message) : base(message) {} }
     public class Object
     {
         public bool Destroyed;
@@ -21,7 +22,13 @@ namespace UnityEngine
     }
     [AttributeUsage(AttributeTargets.Class)] public class DefaultExecutionOrder : Attribute { public DefaultExecutionOrder(int order) {} }
     public enum HideFlags { DontSave }
-    public class Component : Object { public GameObject gameObject; public Transform transform => gameObject.transform; }
+    public class Component : Object
+    {
+        public GameObject gameObject;
+        public Transform transform => gameObject.transform;
+        public T GetComponent<T>() where T : class { return gameObject.GetComponent<T>(); }
+        public Component GetComponent(string name) => gameObject.Components.Find(c => c.GetType().Name == name);
+    }
     public class Behaviour : Component { public bool enabled = true; }
     public class MonoBehaviour : Behaviour {}
     public class GameObject : Object
@@ -87,7 +94,7 @@ namespace UnityEngine
         public bool Contains(Vector2 p)=>p.x>=x && p.x<xMax && p.y>=y && p.y<yMax;
     }
     public class Texture : Object {}
-    public class Texture2D : Texture { public static readonly Texture2D whiteTexture = new Texture2D(); }
+    public class Texture2D : Texture { public string name; public int width,height; public bool isReadable=true; public static readonly Texture2D whiteTexture = new Texture2D(); }
     public class Sprite : Object
     {
         public string name;
@@ -140,7 +147,7 @@ namespace UnityEngine
     }
     public static class Application { public static bool isFocused=true; }
     public static class Screen { public static int width=1000,height=1000; }
-    public static class Time { public static float unscaledTime; }
+    public static class Time { public static float unscaledTime; public static int frameCount; }
     public static class Input
     {
         public static Vector3 mousePosition = new Vector3(500,500,0);
@@ -169,6 +176,7 @@ public class ModLog
 public class StoreUIManager : UnityEngine.MonoBehaviour
 {
     public static StoreUIManager Instance;
+    public GenericClientMono secGameObject,secGameObject2;
     public bool isMagnifyingMode,isShootingMode,isShot,hoveringStoreUI;
     public UnityEngine.GameObject shootingCamera,zoomUI;
     public UnityEngine.Behaviour blackscreen;
@@ -181,6 +189,18 @@ public class StoreUIManager : UnityEngine.MonoBehaviour
     public void ExitMagnifyingMode(){ExitCalls++;} // Deliberately asynchronous: test completes mode change later.
 }
 public class StoreClientMono { public static StoreClientMono Instance; public UnityEngine.SpriteRenderer image; }
+public class GenericClientMono : UnityEngine.MonoBehaviour { public UnityEngine.SpriteRenderer image; }
+public sealed class ModManifest { public string ID, Name; }
+public sealed class LoadedMod
+{
+    public ModManifest Manifest;
+    public bool IsEnabled = true;
+    public Dictionary<string, UnityEngine.Sprite> Sprites = new Dictionary<string, UnityEngine.Sprite>();
+}
+public static class ModLoader { public static readonly List<LoadedMod> Mods = new List<LoadedMod>(); }
+public sealed class SimpleAnimator : UnityEngine.MonoBehaviour { public List<UnityEngine.Sprite> sprites = new List<UnityEngine.Sprite>(); }
+public sealed class SimpleSpriteAnimator : UnityEngine.MonoBehaviour { public UnityEngine.Sprite[] frames; }
+namespace SarronaTheDragon { public sealed class SarronaIdlePlayback : UnityEngine.MonoBehaviour {} }
 public class PlayerStore { public static PlayerStore Instance; public object currentClientInstance; }
 public class CustomUIManager { public static CustomUIManager Instance; }
 public class GameOptionUIManager { public bool IsOpen; }
@@ -209,6 +229,8 @@ namespace GlassCounterPortrait
         public ProfileStore Store=new ProfileStore();
         public bool Dirty;
         public ProfilePersistence(Action<string> warn){}
+        public static bool ResetAllOnDisk(Action<string> warn) => throw new Exception("Unexpected disk-only reset on a live runtime.");
+        public bool ResetAll(){Store.ResetAll();return Flush();}
         public void Load(){Store.LoadJson(Seed.ToJson());}
         public void MarkDirty(){Dirty=true;}
         public bool Flush(){Dirty=false;return true;}
@@ -218,10 +240,40 @@ namespace GlassCounterPortrait
         public static readonly Dictionary<UnityEngine.Sprite, (string Id,string Name)> Owners =
             new Dictionary<UnityEngine.Sprite, (string Id,string Name)>();
         public static int OwnerQueries;
-        public string Get(UnityEngine.Sprite sprite)=>sprite.name;
-        public bool TryGetOwner(UnityEngine.Sprite sprite,out string id,out string name)
+        public static int ForcedOwnerQueries;
+        public static readonly Dictionary<UnityEngine.Sprite, Exception> KeyFailures =
+            new Dictionary<UnityEngine.Sprite, Exception>();
+        public static readonly Dictionary<UnityEngine.Sprite, Exception> OwnerFailures =
+            new Dictionary<UnityEngine.Sprite, Exception>();
+        public static readonly Dictionary<UnityEngine.Sprite, int> PendingOwnerFrames =
+            new Dictionary<UnityEngine.Sprite, int>();
+        private UnityEngine.Sprite lastPendingSprite;
+        private int lastPendingFrame = -1;
+        public bool IsOwnerLookupPending { get; private set; }
+        public string Get(UnityEngine.Sprite sprite)
+        {
+            if (KeyFailures.TryGetValue(sprite, out Exception error)) throw error;
+            return sprite.name;
+        }
+        public bool TryGetOwner(UnityEngine.Sprite sprite,out string id,out string name,bool forceRefresh=false)
         {
             OwnerQueries++;
+            if (forceRefresh) ForcedOwnerQueries++;
+            if (sprite != null && OwnerFailures.TryGetValue(sprite, out Exception error)) throw error;
+            IsOwnerLookupPending = false;
+            if (sprite != null && (lastPendingSprite == sprite && lastPendingFrame == UnityEngine.Time.frameCount ||
+                PendingOwnerFrames.TryGetValue(sprite, out int remaining) && remaining > 0))
+            {
+                if (lastPendingSprite != sprite || lastPendingFrame != UnityEngine.Time.frameCount)
+                {
+                    PendingOwnerFrames[sprite]--;
+                    lastPendingSprite = sprite;
+                    lastPendingFrame = UnityEngine.Time.frameCount;
+                }
+                IsOwnerLookupPending = true;
+                id = name = null;
+                return false;
+            }
             if(sprite!=null && Owners.TryGetValue(sprite,out var owner)) { id=owner.Id;name=owner.Name;return true; }
             (string Id,string Name) contentOwner = default;
             foreach(var entry in Owners)
@@ -235,45 +287,37 @@ namespace GlassCounterPortrait
             if(contentOwner.Id!=null) { id=contentOwner.Id;name=contentOwner.Name;return true; }
             id=name=null;return false;
         }
-        public void Clear(){}
+        public void Clear(){IsOwnerLookupPending=false;lastPendingSprite=null;lastPendingFrame=-1;}
     }
-    internal class PortraitContentBounds { public void Clear(){} }
     internal class StoreArtGeometry { public int Clears; public void Clear(){Clears++;} }
-    internal class PortraitAutoPlacement
-    {
-        public const float DefaultScale=1.4f;
-        public static bool Fail = false;
-        public static int Calls;
-        public static UnityEngine.Sprite LastSprite;
-        public string LastFailureReason => Fail ? "controlled placement failure" : null;
-        public PortraitAutoPlacement(StoreUIManager store,PortraitContentBounds content,PortraitViewBounds view,StoreArtGeometry geometry=null){}
-        public bool TryCreate(UnityEngine.SpriteRenderer source,float scale,out PortraitProfile profile)
-        {return TryCreate(source,scale,source==null?null:source.sprite,out profile);}
-        public bool TryCreate(UnityEngine.SpriteRenderer source,float scale,UnityEngine.Sprite presented,out PortraitProfile profile)
-        { Calls++; LastSprite=presented; profile=new PortraitProfile(scale,0f,presented==null||source==null||presented==source.sprite?-.25f:-.5f); return !Fail; }
-    }
     internal class GlassCounter : IDisposable
     {
         public int ApplyCalls;
         public bool Disposed, LastPortraitVisible, LastForceCompatibility;
-        public UnityEngine.SpriteRenderer LastFloor, LastPortrait;
+        public UnityEngine.SpriteRenderer LastFloor, LastPortrait, LastSecurityOne, LastSecurityTwo;
         public UnityEngine.Sprite LastPortraitSprite;
         public UnityEngine.Vector3 LastPortraitPosition, LastPortraitScale;
         public Action OnApply;
         public GlassCounter(Action<string> warn){}
         public void Apply(UnityEngine.SpriteRenderer floor, UnityEngine.SpriteRenderer portrait, bool forceCompatibility=false)
         {
+            Apply(floor, portrait, null, null, forceCompatibility);
+        }
+        public void Apply(UnityEngine.SpriteRenderer floor, UnityEngine.SpriteRenderer portrait,
+            UnityEngine.SpriteRenderer securityOne, UnityEngine.SpriteRenderer securityTwo, bool forceCompatibility=false)
+        {
             if (Disposed) throw new ObjectDisposedException("glass");
             ApplyCalls++;
             LastForceCompatibility=forceCompatibility;
             LastFloor=floor; LastPortrait=portrait;
+            LastSecurityOne=securityOne; LastSecurityTwo=securityTwo;
             LastPortraitSprite=portrait==null?null:portrait.sprite;
             LastPortraitPosition=portrait==null?default:portrait.transform.position;
             LastPortraitScale=portrait==null?default:portrait.transform.localScale;
             LastPortraitVisible=portrait!=null&&portrait.enabled&&!portrait.forceRenderingOff&&portrait.gameObject.activeInHierarchy;
             OnApply?.Invoke();
         }
-        public void Dispose(){Disposed=true;LastFloor=LastPortrait=null;}
+        public void Dispose(){Disposed=true;LastFloor=LastPortrait=LastSecurityOne=LastSecurityTwo=null;}
     }
     internal class FloorBackdrop : IDisposable
     {
@@ -298,7 +342,7 @@ namespace GlassCounterPortrait
     internal class PortraitToolbar : IDisposable
     {
         public static bool FailCreate = false;
-        public bool Visible,Disposed,ShowingAppliedFeedback;
+        public bool Visible,Disposed,ShowingAppliedFeedback,OwnerPending,ApplyModInteractable;
         public string ModName,LastAppliedMod;
         public int AppliedCalls,UnavailableCalls;
         public Action Reset,OriginalSize,ApplyToMod;
@@ -306,7 +350,8 @@ namespace GlassCounterPortrait
         public bool IsAlive=>!Disposed;
         public bool Create(Action reset,Action original,Action applyToMod)
         {Reset=reset;OriginalSize=original;ApplyToMod=applyToMod;return !FailCreate;}
-        public void SetModState(string modName){ModName=modName;ShowingAppliedFeedback=false;}
+        public void SetModState(string modName,bool pending=false)
+        {ModName=modName;OwnerPending=pending;ApplyModInteractable=!pending&&!string.IsNullOrEmpty(modName);ShowingAppliedFeedback=false;}
         public void ShowModApplied(string name){LastAppliedMod=name;AppliedCalls++;ShowingAppliedFeedback=true;}
         public void ShowModUnavailable(){UnavailableCalls++;ShowingAppliedFeedback=false;}
         public void Position(){} public void SetScale(float scale){ShownScale=scale;}

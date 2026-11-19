@@ -26,10 +26,10 @@ namespace GlassCounterPortrait
                 () => "未单独调整或明确恢复自动适配的立绘使用此倍率。默认140%，可改为125%等；应用后立即生效。", false);
             automaticOffsetXPercent = config.Define("auto_offset_x_percent", 0, "自动适配",
                 () => "水平位置修正（%）", -100, 100,
-                () => "在自动摆放基础上左右移动，按原图画布宽度计算。正值向右，负值向左，默认0。单图与整包手动设置不受影响。", false);
+                () => "按原图画布宽度左右移动。正值向右，负值向左，默认0。单图与整包手动设置不受影响。", false);
             automaticOffsetYPercent = config.Define("auto_offset_y_percent", 0, "自动适配",
                 () => "垂直位置修正（%）", -100, 100,
-                () => "在自动摆放基础上上下移动，按原图画布高度计算。正值向上，负值向下，默认0；上移可能露出原图下沿。", false);
+                () => "默认下移原图高度的6.5%，此项追加上下修正，按原图画布高度计算。正值向上，负值向下，默认0；特殊构图可在这里调整。", false);
             forceCompatibility = config.Define("force_compatibility", false, "兼容性",
                 () => "强制兼容（玻璃柜台置顶）",
                 () => "柜台被装修遮挡时开启。玻璃、后方地板和立绘会覆盖店铺装饰，随卷帘门开合淡入淡出；可能与装修风格不一致。应用后立即生效。", false);

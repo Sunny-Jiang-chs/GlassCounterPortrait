@@ -1,7 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><NeedsGameJson>true</NeedsGameJson></PropertyGroup>
   <ItemGroup>
+    <Compile Include="../src/Infrastructure/PortraitAnimation.cs" />
     <Compile Include="../src/PortraitRuntime.cs" />
+    <Compile Include="../src/PortraitRuntimeReset.cs" />
+    <Compile Include="../src/Visuals/PortraitAutoPlacement.cs" />
     <Compile Include="../src/Extensions/PortraitExtensions.cs" />
     <Compile Include="../src/Profiles/*.cs" />
     <Compile Include="RuntimeTests.cs" />

@@ -122,25 +122,8 @@ namespace UnityEngine.SceneManagement
     }
 }
 public class StoreUIManager : UnityEngine.MonoBehaviour { public UnityEngine.SpriteRenderer wallRenderer; }
-public class GoToTransform : UnityEngine.MonoBehaviour { public bool relative, isLocal; public UnityEngine.Vector3 lastSrcPosition; }
-public class StoreClientMono { public static StoreClientMono Instance; public UnityEngine.SpriteRenderer image; public GoToTransform pathRight; }
 namespace GlassCounterPortrait
 {
-    internal sealed class PortraitContentBounds
-    {
-        public bool Available = true;
-        public UnityEngine.Bounds Visible;
-        public UnityEngine.Sprite LastSprite;
-        public bool TryGet(UnityEngine.Sprite sprite, out UnityEngine.Bounds bounds) { LastSprite=sprite; bounds=Visible; return Available; }
-    }
-#if !REAL_VIEW_BOUNDS
-    internal sealed class PortraitViewBounds
-    {
-        public bool Available = true;
-        public UnityEngine.Rect Opening;
-        public bool TryGetWorldRect(out UnityEngine.Rect rect) { rect=Opening; return Available; }
-    }
-#endif
     public sealed class StoreArtGeometry
     {
         public static bool MatchesCanvas(UnityEngine.SpriteRenderer target)
@@ -151,7 +134,5 @@ namespace GlassCounterPortrait
                 !target.flipX && !target.flipY && target.drawMode==UnityEngine.SpriteDrawMode.Simple;
         }
         public bool HasWallOpening(UnityEngine.SpriteRenderer target) => MatchesCanvas(target) && target.sprite.GeometryValid;
-        public bool HasDeskEdge(UnityEngine.SpriteRenderer target) => MatchesCanvas(target) && target.sprite.GeometryValid;
-        public string DescribeDesk(UnityEngine.SpriteRenderer target) => "controlled geometry fixture";
     }
 }
