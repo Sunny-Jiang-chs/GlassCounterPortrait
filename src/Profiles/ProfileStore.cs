@@ -20,6 +20,7 @@ namespace GlassCounterPortrait
         private long lastRevision;
 
         public int Count { get { return profiles.Count; } }
+        internal bool HasModProfiles { get { return modProfiles.Count != 0; } }
 
         public PortraitProfile Get(string key)
         {

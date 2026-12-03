@@ -34,6 +34,8 @@ $references = @(Get-ChildItem -LiteralPath $managed -Filter '*.dll' -File | Sort
 foreach ($reference in $references) { $arguments += "/reference:$($reference.FullName)" }
 $sources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Recurse -Filter '*.cs' -File | Sort-Object FullName)
 if ($sources.Count -eq 0) { throw 'No implementation sources exist yet.' }
+$catalog = Join-Path $PSScriptRoot 'src/Infrastructure/PortraitCatalog.tsv'
+$arguments += "/resource:$catalog,GlassCounterPortrait.PortraitCatalog.tsv"
 $arguments += @($sources | ForEach-Object FullName)
 & $DotnetPath @arguments
 if ($LASTEXITCODE -ne 0) { throw "Compilation failed with exit code $LASTEXITCODE." }

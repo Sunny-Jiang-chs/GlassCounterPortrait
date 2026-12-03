@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using GlassCounterPortrait;
 using UnityEngine;
 
@@ -29,6 +30,13 @@ internal static class SpriteIdentityTests
         TextureReadArgumentFailuresStayLocal();
         PendingWorkReusesRegistrationUntilRefresh();
         TextureUpdatesInvalidateOwnershipAndPartialHashes();
+        UnreadablePortraitUsesOnlyItsMatchingFile();
+        FileOwnershipRequiresAnEnabledModAndTheExpectedFile();
+        FileOwnershipRejectsCollisionsAndKeepsReferencePriority();
+        DynamicImagesCannotReuseOldFileEvidence();
+        BindingAnUnreadablePortraitUsesItsRenderedFingerprint();
+        RawReadbackPreservesEveryFingerprintChannel();
+        BundledCatalogRecognizesTheReportedPortraitAndADialogueFace();
         Console.WriteLine("PASS: " + assertions + " sprite ownership assertions (actual SpriteIdentity.cs).");
     }
 
@@ -52,6 +60,177 @@ internal static class SpriteIdentityTests
     }
 
     private static void Reset() { ModLoader.RegisteredMods.Clear(); Texture2D.BeginFrame(); }
+
+    // A two-by-two RGBA PNG and the hash of its pixels in Unity's bottom-to-top row order.
+    // The second fingerprint changes only the red channel of the top-left pixel.
+    private const string Png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR4nGP4z8DwHwyBNJgAAEDRBvrma+v4AAAAAElFTkSuQmCC";
+    private const string FileHash = "63718cc5562621f9e1009b0bd21bde617e73d7d02e6a080058c085572c167273";
+    private const string Pixels = "2x2:H8PD6YQdfl3avQcJ4+056Hofg8lYYN7R++iWaI9hWwU=";
+    private const string DifferentPixels = "2x2:BN0ZhOjcjPnIXZMkTDbZwpzHY4N9KoOImtSCZi3Ga+E=";
+    private const string Pack = "PortraitRetextureEdgeFix";
+    private const string Picture = "Art/base/maleUpper7_1.png";
+
+    private static string CatalogRow(string mod, string fingerprint, string file)
+    {
+        return string.Join("\t", mod, fingerprint, file, FileHash);
+    }
+
+    private static SpriteIdentity WithCatalog(params string[] rows)
+    {
+        Reset();
+        ModHelper.Files.Clear();
+        ModHelper.Reads.Clear();
+        return new SpriteIdentity(new PortraitFileCatalog(new StringReader(string.Join("\n", rows))));
+    }
+
+    private static Sprite PrivateImage(SpriteIdentity identity, string pixels)
+    {
+        var sprite = Image(new Texture2D(2, 2) { Unreadable = true });
+        sprite.name = "maleUpper7";
+        identity.RememberFingerprint(sprite, pixels);
+        return sprite;
+    }
+
+    private static void UnreadablePortraitUsesOnlyItsMatchingFile()
+    {
+        var identity = WithCatalog(CatalogRow(Pack, Pixels, Picture),
+            CatalogRow(Pack, DifferentPixels, "Art/faces/another.png"));
+        Mod(Pack, "可能是麦的");
+        ModHelper.Files[(Pack, Picture)] = Convert.FromBase64String(Png);
+        Sprite image = PrivateImage(identity, Pixels);
+        Owner(identity, image, Pack, "可能是麦的");
+        Owner(identity, image, Pack, "可能是麦的");
+        Check(identity.TryGetOwner(image, out string id, out _, true) && id == Pack,
+            "the apply-to-mod action confirms the file-backed portrait");
+        Check(ModHelper.Reads.Count == 1 && ModHelper.Reads[0] == (Pack, Picture),
+            "only the matching installed PNG is verified, without repeated file reads");
+        Check(image.texture.SampleReads == 0 && image.texture.WholeReads == 0 && image.texture.PixelReads == 0,
+            "an unreadable portrait is recognized without any source texture read");
+    }
+
+    private static void FileOwnershipRequiresAnEnabledModAndTheExpectedFile()
+    {
+        var identity = WithCatalog(CatalogRow(Pack, Pixels, Picture));
+        LoadedMod pack = Mod(Pack);
+        pack.IsEnabled = false;
+        Sprite original = PrivateImage(identity, Pixels);
+        ModHelper.Files[(Pack, Picture)] = Convert.FromBase64String(Png);
+        Unknown(identity, original);
+        pack.IsEnabled = true;
+        Unknown(identity, PrivateImage(identity, DifferentPixels));
+        Check(ModHelper.Reads.Count == 0, "disabled mods and differently painted sprites with the same name trigger no PNG reads");
+        Owner(identity, original, Pack, Pack + " display");
+        pack.IsEnabled = false;
+        Unknown(identity, original);
+
+        identity = WithCatalog(CatalogRow(Pack, Pixels, Picture));
+        Mod(Pack);
+        Sprite delayed = PrivateImage(identity, Pixels);
+        Unknown(identity, delayed);
+        Check(ModHelper.Reads.Count == 1, "a missing installed PNG cannot establish an owner");
+        ModHelper.Files[(Pack, Picture)] = Convert.FromBase64String(Png);
+        Owner(identity, delayed, Pack, Pack + " display");
+        Check(ModHelper.Reads.Count == 2, "a later probe can recover when a temporarily missing PNG becomes available");
+        identity = WithCatalog(CatalogRow(Pack, Pixels, Picture));
+        Mod(Pack);
+        var alteredPng = Convert.FromBase64String(Png);
+        alteredPng[45] ^= 1;
+        ModHelper.Files[(Pack, Picture)] = alteredPng;
+        Unknown(identity, PrivateImage(identity, Pixels));
+        Check(ModHelper.Reads.Count == 1, "a changed installed PNG cannot establish an owner from stale catalogue data");
+    }
+
+    private static void FileOwnershipRejectsCollisionsAndKeepsReferencePriority()
+    {
+        const string other = "other_art_pack";
+        var identity = WithCatalog(CatalogRow(Pack, Pixels, Picture), CatalogRow(other, Pixels, Picture));
+        Mod(Pack);
+        LoadedMod secondPack = Mod(other);
+        ModHelper.Files[(Pack, Picture)] = ModHelper.Files[(other, Picture)] = Convert.FromBase64String(Png);
+        Sprite image = PrivateImage(identity, Pixels);
+        Unknown(identity, image);
+        secondPack.IsEnabled = false;
+        Owner(identity, image, Pack, Pack + " display");
+        LoadedMod actualOwner = Mod("registered");
+        actualOwner.Textures["portrait"] = image.texture;
+        Owner(identity, image, "registered", "registered display");
+        actualOwner.Textures.Clear();
+        secondPack.IsEnabled = true;
+        actualOwner.Sprites["portrait"] = image;
+        Owner(identity, image, "registered", "registered display");
+    }
+
+    private static void DynamicImagesCannotReuseOldFileEvidence()
+    {
+        var identity = WithCatalog(CatalogRow(Pack, Pixels, Picture));
+        Mod(Pack);
+        ModHelper.Files[(Pack, Picture)] = Convert.FromBase64String(Png);
+        Sprite image = PrivateImage(identity, Pixels);
+        Owner(identity, image, Pack, Pack + " display");
+        image.texture.updateCount++;
+        Unknown(identity, image);
+        identity.RememberFingerprint(image, DifferentPixels);
+        Unknown(identity, image);
+    }
+
+    private static void BindingAnUnreadablePortraitUsesItsRenderedFingerprint()
+    {
+        var identity = WithCatalog(CatalogRow(Pack, Pixels, Picture));
+        Mod(Pack);
+        ModHelper.Files[(Pack, Picture)] = Convert.FromBase64String(Png);
+        var image = Image(new Texture2D(2, 2) { Unreadable = true });
+        image.AllowFullRectReadback = true;
+        image.texture.Pixels = new[] {
+            new Color32 { b = 255, a = 255 }, new Color32 { a = 255 },
+            new Color32 { r = 255, a = 255 }, new Color32 { g = 255, a = 255 }
+        };
+        int blits = Graphics.BlitCount;
+        Check(identity.Get(image) == "image:" + Pixels,
+            "binding an unreadable sprite fingerprints the displayed pixels in their original row order");
+        Owner(identity, image, Pack, Pack + " display");
+        Check(identity.Get(image) == "image:" + Pixels && Graphics.BlitCount == blits + 1 &&
+              image.texture.PixelReads == 0 && image.texture.SampleReads == 0 && image.texture.WholeReads == 0,
+            "re-binding unchanged art reuses its display fingerprint and does not read the unreadable source directly");
+        image.texture.Pixels[2].r = 254;
+        image.texture.updateCount++;
+        Check(identity.Get(image) == "image:" + DifferentPixels && Graphics.BlitCount == blits + 2,
+            "re-binding changed artwork on the same sprite computes a new fingerprint");
+        Unknown(identity, image);
+        Check(ModHelper.Reads.Count == 1, "only the original matching file was read");
+    }
+
+    private static void RawReadbackPreservesEveryFingerprintChannel()
+    {
+        Reset();
+        var identity = new SpriteIdentity();
+        var image = Image(new Texture2D(1, 1) { Unreadable = true });
+        image.AllowFullRectReadback = true;
+        for (int channel = 0; channel < 4; channel++)
+        {
+            var rgba = new byte[4];
+            rgba[channel] = 127;
+            image.texture.Pixels[0] = new Color32 { r = rgba[0], g = rgba[1], b = rgba[2], a = rgba[3] };
+            image.texture.updateCount++;
+            var expected = System.Security.Cryptography.SHA256.HashData(rgba);
+            Check(identity.Get(image) == "image:1x1:" + Convert.ToBase64String(expected),
+                "the raw portrait fingerprint preserves RGBA channel " + channel);
+        }
+    }
+
+    private static void BundledCatalogRecognizesTheReportedPortraitAndADialogueFace()
+    {
+        Reset();
+        ModHelper.Files.Clear();
+        ModHelper.Reads.Clear();
+        var pack = Mod(Pack);
+        var catalog = PortraitFileCatalog.Bundled;
+        Check(!catalog.Claims(pack, "1728x1266:spIvD60r8S2BixAnTaBVsNTJU7H/ttiVvmQWGLBunvM=") &&
+              ModHelper.Reads.Contains((Pack, Picture)),
+            "the production resource checks the installed PNG for the maleUpper7 portrait seen in the report");
+        Check(!catalog.Claims(pack, "1728x1266:RIwh3pBUMXidRiB1tGO8RKms6DttllxkuZmIAG8r/8U=") &&
+              ModHelper.Reads.Contains((Pack, "Art/faces/admin_4.png")),
+            "the production resource also indexes a dialogue face and requires its installed PNG");
+    }
 
     private static bool Resolve(SpriteIdentity identity, Sprite image, out string id, out string name)
     {

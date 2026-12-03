@@ -221,6 +221,8 @@ namespace GlassCounterPortrait
         public const string Id="glass_counter_portrait";
         public const bool IncludeLargeCounter=false;
         public static bool ForceCompatibility;
+        public static bool PerformanceMode;
+        public static bool ModAdjustmentsEnabled => !PerformanceMode;
         public static float AutomaticScale=1.4f, AutomaticOffsetX, AutomaticOffsetY;
     }
     internal class ProfilePersistence
@@ -239,7 +241,7 @@ namespace GlassCounterPortrait
     {
         public static readonly Dictionary<UnityEngine.Sprite, (string Id,string Name)> Owners =
             new Dictionary<UnityEngine.Sprite, (string Id,string Name)>();
-        public static int OwnerQueries;
+        public static int KeyQueries, OwnerQueries;
         public static int ForcedOwnerQueries;
         public static readonly Dictionary<UnityEngine.Sprite, Exception> KeyFailures =
             new Dictionary<UnityEngine.Sprite, Exception>();
@@ -250,8 +252,10 @@ namespace GlassCounterPortrait
         private UnityEngine.Sprite lastPendingSprite;
         private int lastPendingFrame = -1;
         public bool IsOwnerLookupPending { get; private set; }
+        public static int LookupCancelCalls;
         public string Get(UnityEngine.Sprite sprite)
         {
+            KeyQueries++;
             if (KeyFailures.TryGetValue(sprite, out Exception error)) throw error;
             return sprite.name;
         }
@@ -287,7 +291,14 @@ namespace GlassCounterPortrait
             if(contentOwner.Id!=null) { id=contentOwner.Id;name=contentOwner.Name;return true; }
             id=name=null;return false;
         }
-        public void Clear(){IsOwnerLookupPending=false;lastPendingSprite=null;lastPendingFrame=-1;}
+        public void CancelLookup()
+        {
+            LookupCancelCalls++;
+            IsOwnerLookupPending=false;
+            lastPendingSprite=null;
+            lastPendingFrame=-1;
+        }
+        public void Clear(){CancelLookup();}
     }
     internal class StoreArtGeometry { public int Clears; public void Clear(){Clears++;} }
     internal class GlassCounter : IDisposable
@@ -342,7 +353,7 @@ namespace GlassCounterPortrait
     internal class PortraitToolbar : IDisposable
     {
         public static bool FailCreate = false;
-        public bool Visible,Disposed,ShowingAppliedFeedback,OwnerPending,ApplyModInteractable;
+        public bool Visible,Disposed,ShowingAppliedFeedback,OwnerPending,ApplyModInteractable,ModControlsVisible=true;
         public string ModName,LastAppliedMod;
         public int AppliedCalls,UnavailableCalls;
         public Action Reset,OriginalSize,ApplyToMod;
@@ -352,6 +363,7 @@ namespace GlassCounterPortrait
         {Reset=reset;OriginalSize=original;ApplyToMod=applyToMod;return !FailCreate;}
         public void SetModState(string modName,bool pending=false)
         {ModName=modName;OwnerPending=pending;ApplyModInteractable=!pending&&!string.IsNullOrEmpty(modName);ShowingAppliedFeedback=false;}
+        public void SetModControlsVisible(bool visible){ModControlsVisible=visible;}
         public void ShowModApplied(string name){LastAppliedMod=name;AppliedCalls++;ShowingAppliedFeedback=true;}
         public void ShowModUnavailable(){UnavailableCalls++;ShowingAppliedFeedback=false;}
         public void Position(){} public void SetScale(float scale){ShownScale=scale;}

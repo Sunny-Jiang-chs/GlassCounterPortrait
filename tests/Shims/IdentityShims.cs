@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 public sealed class ModManifest
 {
@@ -24,6 +25,18 @@ public static class ModLoader
     public static List<LoadedMod> Mods { get { Reads++; return new List<LoadedMod>(RegisteredMods); } }
 }
 
+public static class ModHelper
+{
+    public static readonly Dictionary<(string, string), byte[]> Files = new Dictionary<(string, string), byte[]>();
+    public static readonly List<(string, string)> Reads = new List<(string, string)>();
+
+    public static byte[] ReadModFileBytes(string modId, string relativePath)
+    {
+        Reads.Add((modId, relativePath));
+        return Files.TryGetValue((modId, relativePath), out var content) ? content : null;
+    }
+}
+
 namespace UnityEngine
 {
     public class Object
@@ -41,7 +54,10 @@ namespace UnityEngine
     public sealed class Sprite : Object
     {
         public Texture2D texture;
-        public Rect textureRect { get { throw new InvalidOperationException("Ownership must not inspect image pixels or geometry."); } }
+        public bool AllowFullRectReadback;
+        public Rect textureRect => AllowFullRectReadback
+            ? new Rect(0, 0, texture.width, texture.height)
+            : throw new InvalidOperationException("Ownership must not inspect image pixels or geometry.");
         public Vector2[] uv { get { throw new NotSupportedException(); } }
         public Vector2[] vertices { get { throw new NotSupportedException(); } }
     }
@@ -50,6 +66,7 @@ namespace UnityEngine
     {
         private static int nextPixelSeed;
         public int width, height;
+        private readonly bool mipmapped;
         public Color32[] Pixels;
         public bool Unreadable;
         public bool isReadable { get { return !Unreadable; } }
@@ -65,16 +82,25 @@ namespace UnityEngine
         {
             this.width = width;
             this.height = height;
+            mipmapped = mipmap;
             Pixels = new Color32[width * height];
             if (Pixels.Length > 0) Pixels[0].r = (byte)++nextPixelSeed;
         }
-        public void ReadPixels(Rect rect, int x, int y, bool recalculate) { throw new NotSupportedException(); }
-        public Color32[] GetPixels32()
+        public void ReadPixels(Rect rect, int x, int y, bool recalculate)
+        {
+            var current = RenderTexture.active;
+            if (current?.Pixels == null || x != 0 || y != 0 || rect.x != 0 || rect.y != 0 ||
+                rect.width != width || rect.height != height || current.Pixels.Length != Pixels.Length)
+                throw new NotSupportedException();
+            Array.Copy(current.Pixels, Pixels, Pixels.Length);
+        }
+        public byte[] GetRawTextureData()
         {
             WholeReads++;
             PixelReads++;
             if (Unreadable || Destroyed) throw new UnityException();
-            return (Color32[])Pixels.Clone();
+            if (mipmapped) throw new NotSupportedException("The portrait readback expects a single mip level.");
+            return MemoryMarshal.AsBytes(Pixels.AsSpan()).ToArray();
         }
         public Color GetPixel(int x, int y, int mip)
         {
@@ -104,10 +130,11 @@ namespace UnityEngine
     public sealed class RenderTexture : Object
     {
         public static RenderTexture active;
+        public Color32[] Pixels;
         public FilterMode filterMode;
         public static RenderTexture GetTemporary(int width, int height, int depth, RenderTextureFormat format,
-            RenderTextureReadWrite readWrite) { throw new NotSupportedException(); }
-        public static void ReleaseTemporary(RenderTexture value) { throw new NotSupportedException(); }
+            RenderTextureReadWrite readWrite) => new RenderTexture { Pixels = new Color32[width * height] };
+        public static void ReleaseTemporary(RenderTexture value) { value.Pixels = null; }
     }
 
     public struct Rect
@@ -139,8 +166,14 @@ namespace UnityEngine
     public sealed class UnityException : Exception { }
     public static class Graphics
     {
+        public static int BlitCount;
         public static void Blit(Texture2D source, RenderTexture target, Vector2 scale, Vector2 offset)
-        { throw new NotSupportedException(); }
+        {
+            if (scale.x != 1 || scale.y != 1 || offset.x != 0 || offset.y != 0 ||
+                source.Pixels.Length != target.Pixels.Length) throw new NotSupportedException();
+            Array.Copy(source.Pixels, target.Pixels, source.Pixels.Length);
+            BlitCount++;
+        }
     }
     public static class Mathf
     {

@@ -100,6 +100,8 @@ internal static class RuntimeTests
     {
         try
         {
+            Check(!Core.PerformanceMode && Core.ModAdjustmentsEnabled,
+                "performance mode defaults off and mod presets are available without changing a setting");
             ProfilePersistence.Seed = new ProfileStore();
             ProfilePersistence.Seed.Set("A", 2f, .1f, .2f);
             ProfilePersistence.Seed.Set("B", 1.3f, -.2f, .15f);
@@ -315,6 +317,8 @@ internal static class RuntimeTests
             TestGlassCompositionOrder();
             TestForceCompatibilitySetting();
             TestAutomaticSettings();
+            TestDeferredPortraitIdentification();
+            TestSavedChoicesDuringTrading();
             TestApplyToModAndReload();
             TestAnimationIdentityResolution();
             TestAnimatedPortraitRuntime();
@@ -684,6 +688,186 @@ internal static class RuntimeTests
             ResetAutomaticSettings();
         }
         Check(log.Errors.Count == 0, "automatic-settings lifecycle completes without runtime errors");
+    }
+
+    private static void TestDeferredPortraitIdentification()
+    {
+        Core.PerformanceMode = true;
+        ProfilePersistence.Seed = new ProfileStore();
+        PlayerStore.Instance = new PlayerStore { currentClientInstance = new object() };
+        CustomUIManager.Instance = new CustomUIManager();
+        var store = NewStore();
+        var source = NewSource("automatic-arrival");
+        var runtime = new PortraitRuntime();
+        var log = new ModLog();
+        try
+        {
+            runtime.Initialize(log);
+            int keys = SpriteIdentity.KeyQueries, owners = SpriteIdentity.OwnerQueries;
+            Frame(runtime);
+            Shown(runtime, 1.4f, 0f, -.065f, "a new customer gets the default pose immediately");
+            Check(SpriteIdentity.KeyQueries == keys && SpriteIdentity.OwnerQueries == owners,
+                "an arrival with no preferences needs neither an image key nor ownership");
+
+            Core.AutomaticScale = 1.8f;
+            Time.unscaledTime += 1.1f;
+            Frame(runtime);
+            Shown(runtime, 1.8f, 0f, -.065f, "automatic settings update without identifying this customer");
+            source = NewSource("automatic-exception");
+            var data = Field<ProfilePersistence>(runtime, "persistence");
+            data.Store.UseAutomatic(source.sprite.name);
+            Frame(runtime);
+            Time.unscaledTime += 1.1f;
+            Frame(runtime);
+            Check(SpriteIdentity.KeyQueries == keys && SpriteIdentity.OwnerQueries == owners,
+                "changing customers and crossing probe deadlines stays free of identity work with only automatic choices");
+
+            store.isMagnifyingMode = true;
+            PlayerStore.Instance.currentClientInstance = null;
+            Frame(runtime);
+            PlayerStore.Instance.currentClientInstance = new object();
+            CustomUIManager.Instance = null;
+            Frame(runtime);
+            CustomUIManager.Instance = new CustomUIManager();
+            var camera = store.shootingCamera;
+            store.shootingCamera = null;
+            Frame(runtime);
+            Check(Field<PortraitToolbar>(runtime, "toolbar") == null &&
+                SpriteIdentity.KeyQueries == keys && SpriteIdentity.OwnerQueries == owners,
+                "a missing customer, UI or camera does not trigger identification for an unavailable editor");
+
+            store.shootingCamera = camera;
+            SpriteIdentity.Owners[source.sprite] = ("deferred-pack", "Deferred Pack");
+            Frame(runtime);
+            var toolbar = Field<PortraitToolbar>(runtime, "toolbar");
+            Check(toolbar != null && toolbar.ModName == null &&
+                !toolbar.ModControlsVisible && SpriteIdentity.KeyQueries == keys &&
+                SpriteIdentity.OwnerQueries == owners,
+                "performance mode opens the editor without image or source lookup and hides the mod-wide controls");
+            toolbar.OriginalSize();
+            Check(SpriteIdentity.KeyQueries == keys + 1 && SpriteIdentity.OwnerQueries == owners,
+                "the first single-image edit creates its stable key without checking ownership");
+            Check(data.Store.TryGet(source.sprite.name, out PortraitProfile original) && original.Scale == 1f,
+                "the first edit saves under the identity of the customer already on screen");
+            store.isMagnifyingMode = false;
+            Time.unscaledTime += 1.1f;
+            Frame(runtime);
+            Shown(runtime, 1f, 0f, 0f, "returning to trading retains the edited pose");
+            Check(SpriteIdentity.KeyQueries == keys + 1 && SpriteIdentity.OwnerQueries == owners,
+                "leaving the editor stops owner discovery immediately when no mod preset exists");
+            var edited = source.sprite;
+            source = NewSource("different-customer");
+            Frame(runtime);
+            Shown(runtime, 1.8f, 0f, -.065f, "a different customer still follows the automatic settings");
+            source.sprite = edited;
+            Frame(runtime);
+            Shown(runtime, 1f, 0f, 0f, "the edited customer's next ordinary arrival restores its saved pose on the first frame");
+            Time.unscaledTime += 1.1f;
+            Frame(runtime);
+            Check(SpriteIdentity.OwnerQueries == owners,
+                "single-image preferences alone never trigger ownership discovery in normal trading");
+        }
+        finally
+        {
+            runtime.Shutdown();
+            Core.PerformanceMode = false;
+            ResetAutomaticSettings();
+            SpriteIdentity.Owners.Clear();
+        }
+        Check(log.Errors.Count == 0, "deferred identification completes without runtime errors");
+    }
+
+    private static void TestSavedChoicesDuringTrading()
+    {
+        ProfilePersistence.Seed = new ProfileStore();
+        ProfilePersistence.Seed.Set("older-single", 1.1f, 0f, 0f);
+        ProfilePersistence.Seed.ApplyToMod("saved-pack", 1.7f, .1f, -.2f);
+        ProfilePersistence.Seed.Set("newer-single", 1.2f, -.1f, .2f);
+        ProfilePersistence.Seed.UseAutomatic("newer-auto");
+        NewStore();
+        var source = NewSource("older-single");
+        SpriteIdentity.Owners[source.sprite] = ("saved-pack", "Saved Pack");
+        var runtime = new PortraitRuntime();
+        var log = new ModLog();
+        try
+        {
+            runtime.Initialize(log);
+            int ownerQueries = SpriteIdentity.OwnerQueries;
+            Frame(runtime);
+            Shown(runtime, 1.7f, .1f, -.2f, "the default settings restore an existing newer mod preset on the first arrival");
+            Check(SpriteIdentity.OwnerQueries == ownerQueries + 1,
+                "the first ordinary arrival verifies the saved preset's owner with default settings");
+            ownerQueries = SpriteIdentity.OwnerQueries;
+            Core.PerformanceMode = true;
+            Frame(runtime);
+            Shown(runtime, 1.1f, 0f, 0f, "switching to performance mode immediately restores the single-image pose");
+            Check(SpriteIdentity.OwnerQueries == ownerQueries,
+                "entering performance mode makes no ownership query even with an existing mod preset");
+            Time.unscaledTime += 1.1f;
+            Frame(runtime);
+            Check(SpriteIdentity.OwnerQueries == ownerQueries,
+                "performance mode skips ownership rechecks across their normal interval");
+
+            var store = StoreUIManager.Instance;
+            store.isMagnifyingMode = true;
+            Frame(runtime);
+            var toolbar = Field<PortraitToolbar>(runtime, "toolbar");
+            var data = Field<ProfilePersistence>(runtime, "persistence");
+            string savedChoices = data.Store.ToJson();
+            Check(!toolbar.ModControlsVisible && SpriteIdentity.OwnerQueries == ownerQueries,
+                "the observer keeps mod-wide controls hidden and skips ownership in performance mode");
+            toolbar.ApplyToMod();
+            Check(SpriteIdentity.OwnerQueries == ownerQueries && data.Store.ToJson() == savedChoices,
+                "invoking a hidden mod-wide action performs no ownership lookup or preference write");
+
+            SpriteIdentity.PendingOwnerFrames[source.sprite] = 5;
+            Core.PerformanceMode = false;
+            Frame(runtime);
+            Check(toolbar.ModControlsVisible && toolbar.OwnerPending &&
+                SpriteIdentity.OwnerQueries == ownerQueries + 1,
+                "leaving performance mode in the observer starts source lookup and shows mod controls");
+            int lookupCancels = SpriteIdentity.LookupCancelCalls;
+            Core.PerformanceMode = true;
+            Frame(runtime);
+            Check(!toolbar.ModControlsVisible && !toolbar.OwnerPending &&
+                SpriteIdentity.OwnerQueries == ownerQueries + 1 &&
+                SpriteIdentity.LookupCancelCalls == lookupCancels + 1 &&
+                data.Store.ToJson() == savedChoices,
+                "entering performance mode hides controls, cancels source lookup, and retains the saved mod preset");
+            Shown(runtime, 1.1f, 0f, 0f, "the saved single-image preference stays active in performance mode");
+            Time.unscaledTime += 1.1f;
+            Frame(runtime);
+            Check(SpriteIdentity.OwnerQueries == ownerQueries + 1,
+                "cancelled ownership work does not resume across its probe interval in performance mode");
+
+            SpriteIdentity.PendingOwnerFrames.Clear();
+            Core.PerformanceMode = false;
+            Frame(runtime);
+            Check(toolbar.ModName == "Saved Pack" &&
+                SpriteIdentity.OwnerQueries == ownerQueries + 2,
+                "leaving performance mode immediately identifies the source after cancelled work");
+            Shown(runtime, 1.7f, .1f, -.2f, "leaving performance mode reapplies the retained mod preset");
+            source.sprite = OwnedSprite("newer-single", "saved-pack", "Saved Pack");
+            Frame(runtime);
+            Shown(runtime, 1.2f, -.1f, .2f, "a later single-image pose overrides the pack immediately in trading");
+            source.sprite = OwnedSprite("newer-auto", "saved-pack", "Saved Pack");
+            Frame(runtime);
+            Shown(runtime, 1.4f, 0f, -.065f, "an explicit newer automatic choice overrides the saved pack during trading");
+            source.sprite = OwnedSprite("unseen-single", "saved-pack", "Saved Pack");
+            Frame(runtime);
+            Shown(runtime, 1.7f, .1f, -.2f, "a first-seen image inherits the saved pack without opening the editor");
+            var activeToolbar = Field<PortraitToolbar>(runtime, "toolbar");
+            Check(activeToolbar != null && activeToolbar.ModControlsVisible,
+                "the observer's mod-wide controls are available again after leaving performance mode");
+        }
+        finally
+        {
+            runtime.Shutdown();
+            Core.PerformanceMode = false;
+            SpriteIdentity.Owners.Clear();
+            SpriteIdentity.PendingOwnerFrames.Clear();
+        }
+        Check(log.Errors.Count == 0, "normal trading restores saved choices without runtime errors");
     }
 
     private static void TestApplyToModAndReload()

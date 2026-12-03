@@ -15,7 +15,8 @@ namespace GlassCounterPortrait
         private const int BlockPixelLimit = 4096;
         private const int FramePixelLimit = 16384;
         private const int FrameCandidateLimit = 64;
-        private readonly Dictionary<Sprite, string> cache = new Dictionary<Sprite, string>();
+        private readonly PortraitFileCatalog catalog;
+        private readonly Dictionary<Sprite, ImageIdentity> cache = new Dictionary<Sprite, ImageIdentity>();
         private ConditionalWeakTable<Texture2D, TextureSignature> textureSignatures =
             new ConditionalWeakTable<Texture2D, TextureSignature>();
         private ConditionalWeakTable<Texture2D, SignatureOwner> completedOwners =
@@ -27,6 +28,10 @@ namespace GlassCounterPortrait
         private float nextRegistrationProbe;
 
         internal bool IsOwnerLookupPending { get; private set; }
+
+        public SpriteIdentity() { }
+
+        internal SpriteIdentity(PortraitFileCatalog catalog) { this.catalog = catalog; }
 
         public bool TryGetOwner(Sprite sprite, out string modId, out string modName, bool forceRefresh = false)
         {
@@ -87,6 +92,18 @@ namespace GlassCounterPortrait
             if (owner.OwnerId != null)
             {
                 CancelLookup();
+                return ReturnOwner(owner, out modId, out modName);
+            }
+
+            if (!texture.isReadable)
+            {
+                CancelLookup();
+                ImageIdentity image;
+                if (!cache.TryGetValue(sprite, out image) || !image.HasCurrentFingerprint(texture)) return false;
+                var files = catalog ?? PortraitFileCatalog.Bundled;
+                foreach (LoadedMod mod in mods)
+                    if (files.Claims(mod, image.Fingerprint) &&
+                        !AddOwner(mod.Manifest.ID, DisplayName(mod), owner)) return false;
                 return ReturnOwner(owner, out modId, out modName);
             }
 
@@ -312,7 +329,7 @@ namespace GlassCounterPortrait
             }
         }
 
-        private void CancelLookup()
+        internal void CancelLookup()
         {
             if (lookup != null && lookup.Hash != null) lookup.Hash.Dispose();
             lookup = null;
@@ -449,6 +466,17 @@ namespace GlassCounterPortrait
             public TextureSignature(Texture2D texture) { Stamp = new TextureStamp(texture); }
         }
 
+        private sealed class ImageIdentity
+        {
+            public string Key, Fingerprint;
+            public Texture2D Texture;
+            public TextureStamp Stamp;
+            public bool HasCurrentFingerprint(Texture2D texture)
+            {
+                return Fingerprint != null && Texture == texture && Stamp.Matches(texture);
+            }
+        }
+
         private struct TextureStamp : IEquatable<TextureStamp>
         {
             private readonly uint version;
@@ -497,8 +525,9 @@ namespace GlassCounterPortrait
 
         public string Get(Sprite sprite)
         {
-            string key;
-            if (cache.TryGetValue(sprite, out key)) return key;
+            ImageIdentity cached;
+            if (cache.TryGetValue(sprite, out cached) &&
+                (cached.Fingerprint == null || cached.HasCurrentFingerprint(sprite.texture))) return cached.Key;
             // Match the actual rendered object, never the customer's name or ID.
             foreach (LoadedMod mod in ModLoader.Mods)
             {
@@ -512,13 +541,26 @@ namespace GlassCounterPortrait
             }
             // Unregistered replacements can reuse generic sprite/texture names.
             // A one-time content hash separates those images and survives restart.
-            key = "image:" + Fingerprint(sprite);
-            return Remember(sprite, key);
+            return RememberFingerprint(sprite, Fingerprint(sprite));
+        }
+
+        internal string RememberFingerprint(Sprite sprite, string fingerprint)
+        {
+            var image = new ImageIdentity { Key = "image:" + fingerprint };
+            var texture = sprite.texture;
+            if (texture != null && !texture.isReadable)
+            {
+                image.Fingerprint = fingerprint;
+                image.Texture = texture;
+                image.Stamp = new TextureStamp(texture);
+            }
+            cache[sprite] = image;
+            return image.Key;
         }
 
         private string Remember(Sprite sprite, string key)
         {
-            cache[sprite] = key;
+            cache[sprite] = new ImageIdentity { Key = key };
             return key;
         }
 
@@ -579,15 +621,8 @@ namespace GlassCounterPortrait
                 RenderTexture.active = temporary;
                 readable = new Texture2D(width, height, TextureFormat.RGBA32, false, true);
                 readable.ReadPixels(new Rect(0, 0, width, height), 0, 0, false);
-                Color32[] pixels = readable.GetPixels32();
-                byte[] bytes = new byte[pixels.Length * 4];
-                for (int i = 0; i < pixels.Length; i++)
-                {
-                    bytes[i * 4] = pixels[i].r;
-                    bytes[i * 4 + 1] = pixels[i].g;
-                    bytes[i * 4 + 2] = pixels[i].b;
-                    bytes[i * 4 + 3] = pixels[i].a;
-                }
+                // This RGBA32 texture has one mip. Its raw bytes have the saved key's RGBA row order.
+                byte[] bytes = readable.GetRawTextureData();
                 using (SHA256 hash = SHA256.Create())
                     return width.ToString(CultureInfo.InvariantCulture) + "x" + height.ToString(CultureInfo.InvariantCulture)
                         + ":" + Convert.ToBase64String(hash.ComputeHash(bytes)) + geometry;

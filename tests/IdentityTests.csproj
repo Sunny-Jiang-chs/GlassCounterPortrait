@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <Compile Include="../src/Infrastructure/SpriteIdentity.cs" />
+    <Compile Include="../src/Infrastructure/PortraitFileCatalog.cs" />
+    <EmbeddedResource Include="../src/Infrastructure/PortraitCatalog.tsv" LogicalName="GlassCounterPortrait.PortraitCatalog.tsv" />
     <Compile Include="SpriteIdentityTests.cs" />
     <Compile Include="Shims/IdentityShims.cs" />
   </ItemGroup>

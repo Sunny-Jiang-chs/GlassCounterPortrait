@@ -22,6 +22,7 @@ namespace GlassCounterPortrait
         private readonly SecurityPortrait securityTwo = new SecurityPortrait();
         private Sprite activeSprite;
         private Sprite sourceFrame;
+        private float nextAnimationProbe;
         private Sprite canvasSprite;
         private bool allowBatch;
         private Sprite presentedSprite;
@@ -34,7 +35,9 @@ namespace GlassCounterPortrait
         private MaterialPropertyBlock properties;
         private PortraitProfile profile;
         private string imageKey;
+        private bool imageKeyAttempted;
         private bool temporaryChoice;
+        private bool modAdjustmentsEnabled;
         private bool warnedImageIdentity, warnedOwnerLookup;
         private string portraitModId;
         private string portraitModName;
@@ -137,6 +140,7 @@ namespace GlassCounterPortrait
             log = modLog;
             persistence = new ProfilePersistence(message => log.Warning(message));
             persistence.Load();
+            modAdjustmentsEnabled = Core.ModAdjustmentsEnabled;
             initialized = true;
             visualLease = PortraitExtensions.AttachVisuals(GetExtensionDisplay, GetCurrentDisplay,
                 GetExtensionFloor, GetExtensionNativeFloor);
@@ -196,6 +200,19 @@ namespace GlassCounterPortrait
                 saveAfter = Time.unscaledTime + (saved ? .5f : 10f);
             }
             if (faulted || store == null) return;
+            bool modeChanged = modAdjustmentsEnabled != Core.ModAdjustmentsEnabled;
+            if (modeChanged)
+            {
+                modAdjustmentsEnabled = Core.ModAdjustmentsEnabled;
+                if (!modAdjustmentsEnabled) identities.CancelLookup();
+                else if (imageKey == null && !temporaryChoice) imageKeyAttempted = false;
+                portraitModId = portraitModName = null;
+                portraitOwnerPending = false;
+                nextOwnerProbe = 0f;
+                lastOwnerProbeFrame = -1;
+                toolbar?.SetModState(null, false);
+                toolbar?.SetModControlsVisible(modAdjustmentsEnabled);
+            }
             if (store.isShootingMode || store.isShot)
             {
                 // Keep the same private display during the native shot. The game
@@ -222,8 +239,12 @@ namespace GlassCounterPortrait
                 ResolvePresentation(next, out nextExtension, out nextExtensionId, out nextPresentation);
                 Sprite frame = next.sprite;
                 bool nextAllowBatch = allowBatch;
-                Sprite nextIdentity = source == next && sourceFrame == frame && activeSprite != null &&
-                    Time.unscaledTime < nextOwnerProbe ? activeSprite : animation.ResolveIdentity(next, out nextAllowBatch);
+                Sprite nextIdentity = activeSprite;
+                if (source != next || sourceFrame != frame || activeSprite == null || Time.unscaledTime >= nextAnimationProbe)
+                {
+                    nextIdentity = animation.ResolveIdentity(next, out nextAllowBatch);
+                    nextAnimationProbe = Time.unscaledTime + 1f;
+                }
                 Sprite nextPresented = nextPresentation == null ? frame : nextPresentation.Sprite;
                 Sprite nextCanvas = nextPresented == frame ? nextIdentity : nextPresented;
                 if (source != next || activeSprite != nextIdentity || display == null ||
@@ -241,10 +262,11 @@ namespace GlassCounterPortrait
                     presentedSprite = nextPresented;
                     if (allowBatch != nextAllowBatch) nextOwnerProbe = 0f;
                     allowBatch = nextAllowBatch;
+                    if (modeChanged) ResolveCurrentProfile();
                 }
-                if (lastOwnerProbeFrame != Time.frameCount &&
-                    (portraitOwnerPending || Time.unscaledTime >= nextOwnerProbe)) RefreshPortraitOwner();
+                if (modAdjustmentsEnabled && persistence.Store.HasModProfiles) RefreshPortraitOwnerIfDue();
                 SyncDisplay();
+                if (modeChanged) toolbar?.SetScale(profile.Scale);
             }
 
             SyncSecurityPortrait(securityOne, store.secGameObject);
@@ -280,6 +302,7 @@ namespace GlassCounterPortrait
                 store.shootingCamera != viewCamera.gameObject || !store.shootingCamera.activeInHierarchy))
                 EndSession();
             if (!session) BeginSession();
+            else if (RefreshPortraitOwnerIfDue()) SyncDisplay();
             if (!session) return;
             toolbar.SetVisible(!blocked);
             if (blocked)
@@ -338,7 +361,6 @@ namespace GlassCounterPortrait
         private void BindPortrait(SpriteRenderer next, Sprite identitySprite, Sprite canvas, bool batch, IPortraitExtension provider,
             string providerId, PortraitPresentation nextPresentation)
         {
-            string key = GetImageKey(identitySprite);
             source = next;
             activeSprite = identitySprite;
             sourceFrame = next.sprite;
@@ -348,13 +370,7 @@ namespace GlassCounterPortrait
             extensionId = providerId;
             presentation = nextPresentation;
             presentedSprite = presentation == null ? next.sprite : presentation.Sprite;
-            // Different occlusion layouts need independent preferences. Never
-            // overwrite a base-mod adjustment when an optional window is on.
-            if (key != null && presentation != null)
-                key = "layout:" + extensionId.Length + ":" + extensionId + ":" +
-                    presentation.Variant.Length + ":" + presentation.Variant + ":" + key;
-            imageKey = key;
-            RefreshPortraitOwner();
+            if (persistence.Store.Count != 0) EnsureImageKey();
             ResolveCurrentProfile();
             originalForceOff = source.forceRenderingOff;
             var visual = new GameObject(Core.Id + ".portrait");
@@ -364,6 +380,16 @@ namespace GlassCounterPortrait
             display = visual.AddComponent<SpriteRenderer>();
             properties = new MaterialPropertyBlock();
             source.forceRenderingOff = true;
+        }
+
+        private void EnsureImageKey()
+        {
+            if (imageKeyAttempted) return;
+            imageKeyAttempted = true;
+            imageKey = GetImageKey(activeSprite);
+            if (imageKey != null && presentation != null)
+                imageKey = "layout:" + extensionId.Length + ":" + extensionId + ":" +
+                    presentation.Variant.Length + ":" + presentation.Variant + ":" + imageKey;
         }
 
         private string GetImageKey(Sprite sprite)
@@ -407,6 +433,8 @@ namespace GlassCounterPortrait
             store.magnifyBreathAmplitudeY = 0f;
             toolbar = new PortraitToolbar();
             if (!toolbar.Create(ResetCurrent, UseOriginalSize, ApplyToMod)) throw new InvalidOperationException("原版控件尚未就绪。");
+            toolbar.SetModControlsVisible(modAdjustmentsEnabled);
+            RefreshPortraitOwnerIfDue();
             if (store.zoomUI != null)
             {
                 store.zoomUI.SetActive(false);
@@ -629,9 +657,11 @@ namespace GlassCounterPortrait
         private void ResetCurrent()
         {
             if (!session) return;
+            EnsureImageKey();
             if (imageKey == null) temporaryChoice = true;
             else
             {
+                temporaryChoice = false;
                 persistence.Store.UseAutomatic(imageKey);
                 persistence.MarkDirty();
             }
@@ -646,23 +676,23 @@ namespace GlassCounterPortrait
 
         private void ResolveCurrentProfile()
         {
-            if (imageKey == null)
-            {
-                if (temporaryChoice) return;
-                automatic = !persistence.Store.TryGetModProfile(portraitModId, out profile);
-            }
+            if (imageKey == null && temporaryChoice) return;
+            if (!modAdjustmentsEnabled) automatic = !persistence.Store.TryGet(imageKey, out profile);
+            else if (imageKey == null) automatic = !persistence.Store.TryGetModProfile(portraitModId, out profile);
             else automatic = !persistence.Store.TryResolve(imageKey, portraitModId, out profile);
             if (automatic) profile = PortraitProfile.Default;
         }
 
         private PortraitProfile SaveImageProfile(float scale, float x, float y)
         {
+            EnsureImageKey();
             if (imageKey == null)
             {
                 temporaryChoice = true;
                 return new PortraitProfile(scale, x, y);
             }
             PortraitProfile saved = persistence.Store.Set(imageKey, scale, x, y);
+            temporaryChoice = false;
             persistence.MarkDirty();
             return saved;
         }
@@ -709,9 +739,19 @@ namespace GlassCounterPortrait
             return changed;
         }
 
+        private bool RefreshPortraitOwnerIfDue()
+        {
+            if (!modAdjustmentsEnabled || lastOwnerProbeFrame == Time.frameCount ||
+                (!portraitOwnerPending && Time.unscaledTime < nextOwnerProbe)) return false;
+            // An unregistered, non-readable sprite needs its exact image fingerprint
+            // to look up candidate files. Its key also distinguishes newer image choices.
+            EnsureImageKey();
+            return RefreshPortraitOwner();
+        }
+
         private void ApplyToMod()
         {
-            if (!session) return;
+            if (!session || !modAdjustmentsEnabled || !Core.ModAdjustmentsEnabled) return;
             if (source == null || source.sprite != sourceFrame ||
                 animation.ResolveIdentity(source, out bool batch) != activeSprite ||
                 (!batch && presentedSprite == sourceFrame)) { toolbar.ShowModUnavailable(); return; }
@@ -831,6 +871,7 @@ namespace GlassCounterPortrait
             presentation = null;
             properties = null;
             imageKey = null;
+            imageKeyAttempted = false;
             temporaryChoice = false;
             portraitModId = null;
             portraitModName = null;

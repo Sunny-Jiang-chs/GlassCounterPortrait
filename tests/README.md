@@ -26,7 +26,7 @@ Profile 和 Runtime 两组使用游戏安装目录中的 `Newtonsoft.Json.dll`�
 | --- | --- | --- |
 | Profile | ProfileStore、PortraitProfile、ProfilePersistence | 整包覆盖与后续单图例外顺序、模组隔离、不解析历史键、旧JSON迁移、数值边界、备份恢复、文件失败注入 |
 | Runtime | PortraitRuntime、PortraitAutoPlacement、ProfileStore、PortraitProfile | 生产自动策略与设置即时变化、原图100%零偏移、整包应用与当前图例外、跨模组隔离、归属未知仍自动显示、退出与换图、进出场、射击期间原生Idle/伤色/隐藏/幸存退出、清理与渲染器所有权 |
-| Identity | SpriteIdentity | 注册对象、分帧复制纹理识别、逐帧工作量上限、采样碰撞后的完整校验、跨模组歧义、周期/动作前注册验证、不可读纹理与ArgumentException隔离、动态更新取消旧哈希、旧单图缓存独立性 |
+| Identity | SpriteIdentity、PortraitFileCatalog | 注册对象、分帧复制纹理识别与工作量上限、完整像素校验、跨模组歧义、周期及操作前复核、不可读纹理与异常隔离、动态更新失效、旧单图缓存、麦的普通图与换脸图指纹、按需校验已启用包的 PNG |
 | ConfigReadout | AutomaticConfigReadout | 官方设置滑块当前数值、tooltip保留、拖动与重置/应用读数更新、模组窗口隔离和生命周期 |
 | Placement | PortraitAutoPlacement、PortraitProfile | 内置140%与自选倍率、固定下移6.5%、X/Y额外修正、无需图片内容或场景几何的统一参数 |
 | View | PortraitViewBounds | 窗口范围、布局拒绝、晚加载/换图恢复 |

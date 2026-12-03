@@ -6,21 +6,24 @@ namespace GlassCounterPortrait
     internal sealed class PortraitToolbar : IDisposable
     {
         private const float PanelWidth = 296f;
-        private const float PanelHeight = 388f;
+        private const float SingleImageHeight = 288f;
+        private const float ModControlsHeight = 388f;
         private const float EdgeMargin = 20f;
         private CustomUIWindow window;
         private CustomUIElement scaleLabel;
         private CustomUIElement modLabel;
         private CustomUIElement applyModButton;
+        private float panelHeight;
         public bool IsAlive { get { return window != null && window.IsAlive; } }
 
         public bool Create(Action reset, Action originalSize, Action applyToMod)
         {
             if (CustomUIManager.Instance == null) return false;
+            panelHeight = Core.ModAdjustmentsEnabled ? ModControlsHeight : SingleImageHeight;
             // Official machinery widgets use the game's pixel border and palette.
             var builder = CustomUIManager.Instance.CreateWindow(Core.Id + ".controls", "立绘调整",
                 CustomUIManager.LAYER_OVERLAY, null, CustomUIManager.Style.Machinery)
-                .SetSize(PanelWidth, PanelHeight).SetDraggable(true)
+                .SetSize(PanelWidth, panelHeight).SetDraggable(true)
                 .AddLabel("滚轮：缩放\n左键拖动：移动\n右键：退出", "help")
                 .AddLabel("当前：—", "scale")
                 .AddLabel("立绘来源：识别中", "mod")
@@ -45,6 +48,8 @@ namespace GlassCounterPortrait
             window.Get("reset").SetPreferredSize(PanelWidth - 32f, 36f);
             window.Get("original").SetPreferredSize(PanelWidth - 32f, 36f);
             applyModButton.SetPreferredSize(PanelWidth - 32f, 36f);
+            modLabel.root.gameObject.SetActive(Core.ModAdjustmentsEnabled);
+            applyModButton.root.gameObject.SetActive(Core.ModAdjustmentsEnabled);
             Position();
             return true;
         }
@@ -78,11 +83,11 @@ namespace GlassCounterPortrait
             // join. Shrink the whole native UI only for unusually small views,
             // so text and controls retain their proportions instead of clipping.
             float scale = Mathf.Min(1f, (width - EdgeMargin * 2f) / PanelWidth,
-                (height - EdgeMargin * 2f) / PanelHeight);
+                (height - EdgeMargin * 2f) / panelHeight);
             rect.localScale = new Vector3(scale, scale, 1f);
-            rect.sizeDelta = new Vector2(PanelWidth, PanelHeight);
+            rect.sizeDelta = new Vector2(PanelWidth, panelHeight);
             float insetTop = Mathf.Clamp(height * .1f, EdgeMargin,
-                Mathf.Max(EdgeMargin, height - PanelHeight * scale - EdgeMargin));
+                Mathf.Max(EdgeMargin, height - panelHeight * scale - EdgeMargin));
             rect.anchoredPosition = new Vector2(left + EdgeMargin - parent.rect.xMin,
                 top - insetTop - parent.rect.yMax);
         }
@@ -90,6 +95,17 @@ namespace GlassCounterPortrait
         public void SetScale(float scale)
         {
             if (IsAlive) scaleLabel.SetText("当前：" + Mathf.RoundToInt(scale * 100f) + "%");
+        }
+
+        public void SetModControlsVisible(bool visible)
+        {
+            if (!IsAlive) return;
+            modLabel.root.gameObject.SetActive(visible);
+            applyModButton.root.gameObject.SetActive(visible);
+            float height = visible ? ModControlsHeight : SingleImageHeight;
+            if (panelHeight == height) return;
+            panelHeight = height;
+            Position();
         }
 
         public void SetModState(string modName, bool pending = false)

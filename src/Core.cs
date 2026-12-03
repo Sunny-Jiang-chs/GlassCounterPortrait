@@ -8,10 +8,12 @@ namespace GlassCounterPortrait
         public const string Id = "glass_counter_portrait";
         internal static PortraitRuntime Runtime;
         private static ConfigEntry<bool> forceCompatibility;
+        private static ConfigEntry<bool> performanceMode;
         private static ConfigEntry<int> automaticScalePercent;
         private static ConfigEntry<int> automaticOffsetXPercent;
         private static ConfigEntry<int> automaticOffsetYPercent;
         internal static bool ForceCompatibility { get { return forceCompatibility != null && forceCompatibility.Value; } }
+        internal static bool ModAdjustmentsEnabled { get { return performanceMode == null || !performanceMode.Value; } }
         internal static float AutomaticScale { get { return automaticScalePercent == null ? 1.4f : Mathf.Clamp(automaticScalePercent.Value, 35, 400) / 100f; } }
         internal static float AutomaticOffsetX { get { return automaticOffsetXPercent == null ? 0f : Mathf.Clamp(automaticOffsetXPercent.Value, -100, 100) / 100f; } }
         internal static float AutomaticOffsetY { get { return automaticOffsetYPercent == null ? 0f : Mathf.Clamp(automaticOffsetYPercent.Value, -100, 100) / 100f; } }
@@ -33,6 +35,9 @@ namespace GlassCounterPortrait
             forceCompatibility = config.Define("force_compatibility", false, "兼容性",
                 () => "强制兼容（玻璃柜台置顶）",
                 () => "柜台被装修遮挡时开启。玻璃、后方地板和立绘会覆盖店铺装饰，随卷帘门开合淡入淡出；可能与装修风格不一致。应用后立即生效。", false);
+            performanceMode = config.Define("performance_mode", false, "性能",
+                () => "性能模式",
+                () => "开启后跳过立绘来源识别，暂停按模组调整。关闭后恢复已保存的整包设置。全局和单图调整仍可用，有单图记录时仍需识别图片。", false);
         }
 
         public void OnEnable()
