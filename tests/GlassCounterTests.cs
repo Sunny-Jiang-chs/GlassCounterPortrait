@@ -58,6 +58,16 @@ internal static class GlassCounterTests
             Near(top.transform.localPosition.x, .005f) && Near(top.transform.localPosition.y, .37f),
             "fixed glass retains native counter shape x338..622 y210..255");
         Check(top.sprite.texture.Pixels.All(p => p.a > 0 && p.a < 255), "glass contains only translucent authored pixels");
+        Texture2D pane = top.sprite.texture;
+        int midRow = (pane.height / 2) * pane.width;
+        Color32 tint = pane.Pixels[midRow + pane.width / 2];
+        Check(pane.Pixels[midRow].Equals(tint) && pane.Pixels[midRow + pane.width - 1].Equals(tint),
+            "glass tint reaches both sides without vertical highlights");
+        Check(Enumerable.Range(0, 4).All(y => pane.Pixels[y * pane.width + pane.width / 2].Equals(tint)),
+            "glass meets the metal base without a separate bottom rim");
+        Check(pane.Pixels[(pane.height - 1) * pane.width].a > tint.a &&
+            pane.Pixels[(pane.height - 2) * pane.width].a > tint.a,
+            "the exposed top edge retains both highlight rows");
         Check(bottom.sharedMaterial != floor.sharedMaterial && bottom.sharedMaterial == person.sharedMaterial &&
             person.sharedMaterial == top.sharedMaterial && top.sharedMaterial.shader.name == "Sprites/Default",
             "all private layers use one owned default sprite material");

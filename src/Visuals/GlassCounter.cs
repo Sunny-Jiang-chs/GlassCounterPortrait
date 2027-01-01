@@ -241,11 +241,9 @@ namespace GlassCounterPortrait
                 for (int x = 0; x < GlassWidth; x++)
                 {
                     Color32 color = new Color32(91, 119, 113, 36);
+                    // Only the top edge is exposed. The glass sits in the metal base.
                     if (y == GlassHeight - 1) color = new Color32(159, 172, 153, 196);
-                    else if (y == 0) color = new Color32(67, 85, 80, 174);
-                    else if (y < 4) color = new Color32(100, 132, 122, 110);
-                    else if (x == 0 || x == GlassWidth - 1 || y >= GlassHeight - 2)
-                        color = new Color32(116, 143, 131, 136);
+                    else if (y == GlassHeight - 2) color = new Color32(116, 143, 131, 136);
                     else
                     {
                         int diagonal = GlassLeft + x + (GlassTop + GlassHeight - 1 - y) * 2;
