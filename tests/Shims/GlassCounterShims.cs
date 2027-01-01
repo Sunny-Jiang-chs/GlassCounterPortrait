@@ -69,6 +69,7 @@ namespace UnityEngine
     public static class Mathf
     {
         public static float Abs(float v) { return Math.Abs(v); }
+ public static float Max(float a,float b){return Math.Max(a,b);} public static float Min(float a,float b){return Math.Min(a,b);} public static float Sqrt(float v){return (float)Math.Sqrt(v);}
         public static float Clamp01(float v) { return Math.Max(0f, Math.Min(1f, v)); }
     }
     public struct SortingLayer
@@ -87,11 +88,11 @@ namespace UnityEngine
     public class Component : Object
     {
         public GameObject gameObject;
-        public Transform transform { get { return gameObject.transform; } }
+        public Transform transform { get { return gameObject.transform; } } public T GetComponent<T>() where T : Component { return gameObject.GetComponent<T>(); }
     }
     public class Transform : Component
     {
-        public Transform parent;
+        public Transform parent; public Transform Find(string n){foreach(var c in gameObject.children) if(c.name==n) return c.transform; return null;}
         public Vector3 localPosition, localScale = Vector3.one;
         public Quaternion localRotation = Quaternion.identity;
         public Vector3 position
@@ -188,7 +189,7 @@ namespace UnityEngine
         public Texture2D(int width, int height, TextureFormat format, bool mipmap)
         { this.width = width; this.height = height; Pixels = new Color32[width * height]; }
         public void SetPixels32(Color32[] pixels) { Pixels = (Color32[])pixels.Clone(); }
-        public void Apply(bool updateMipmaps, bool noLongerReadable) { }
+        bool locked; public int Uploads; public void Apply(bool updateMipmaps, bool noLongerReadable) { if(locked) throw new Exception("texture is not readable"); locked=noLongerReadable; Uploads++; }
     }
     public class Sprite : Object
     {

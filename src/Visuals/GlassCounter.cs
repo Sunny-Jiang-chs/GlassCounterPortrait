@@ -13,7 +13,7 @@ namespace GlassCounterPortrait
     internal sealed class GlassCounter : IDisposable
     {
         private const int CounterOrder = 7;
-        private const int GlassOrder = 4; // Floor at 0, up to three portraits at 1..3.
+        private const int GlassOrder = 5; // Floor at 0, up to three portraits at 1..3, short counter at 4.
         private const float ForegroundDepth = -.01f;
         private const int MaskLeft = 337, MaskTop = 210, MaskWidth = 286, MaskHeight = 46;
         private const int GlassLeft = 338, GlassTop = 210, GlassWidth = 285, GlassHeight = 46;
@@ -30,12 +30,54 @@ namespace GlassCounterPortrait
         private GameObject root;
         private SortingGroup sortingGroup;
         private bool forced;
-        private SpriteRenderer floorDisplay, portraitDisplay, securityOneDisplay, securityTwoDisplay, glassDisplay;
+        private SpriteRenderer floorDisplay, portraitDisplay, securityOneDisplay, securityTwoDisplay, glassDisplay, counterDisplay, nativeCounter;
         private Material material;
         private Texture2D maskTexture, glassTexture;
         private Sprite maskSprite, glassSprite;
         private bool disposed, warned;
         private float retryAfter;
+
+        private Color32 tint = new Color32(225, 225, 240, 75);
+        private float fade = 12f;
+
+        // Repaints only when a setting really changed, so calling it every frame is cheap.
+        public void SetOverlay(Color32 newTint, float newFade)
+        {
+            if (tint.r == newTint.r && tint.g == newTint.g && tint.b == newTint.b && tint.a == newTint.a && fade == newFade) return;
+            tint = newTint;
+            fade = newFade;
+            if (glassTexture != null) PaintOverlay();
+        }
+
+        private const float CounterBottom = .14f; // the original counter's bottom edge (y256) in sprite units
+        private readonly MaterialPropertyBlock counterProperties = new MaterialPropertyBlock();
+        private bool showOverlay = true;
+        private float counterHeight;
+
+        public void SetStyle(bool overlay, float height) { showOverlay = overlay; counterHeight = height; }
+
+        // Draws the game's own counter picture squashed to counterHeight, bottom edge kept in place.
+        // Only reads the original counter, so shop reskins carry over. False: picture not available.
+        private bool DrawShortCounter(float opacity)
+        {
+            counterDisplay.enabled = false;
+            if (counterHeight <= 0f) return false;
+            if (nativeCounter == null)
+                nativeCounter = anchor.parent?.parent?.Find("front_counter")?.GetComponent<SpriteRenderer>();
+            if (!Visible(nativeCounter)) return false;
+            CopyDisplay(nativeCounter, counterDisplay, counterProperties, opacity);
+            Transform target = counterDisplay.transform;
+            Vector3 scale = target.localScale, place = target.localPosition;
+            target.localPosition = new Vector3(place.x, place.y + scale.y * CounterBottom * (1f - counterHeight), place.z);
+            target.localScale = new Vector3(scale.x, scale.y * counterHeight, scale.z);
+            return true;
+        }
+
+        private void PaintOverlay()
+        {
+            glassTexture.SetPixels32(CreateGlassPixels(tint, fade));
+            glassTexture.Apply(false, false); // false: stay editable for the next settings change
+        }
 
         public GlassCounter(Action<string> warn = null) { this.warn = warn; }
 
@@ -78,8 +120,9 @@ namespace GlassCounterPortrait
                 CopyPortrait(portrait, portraitDisplay, portraitProperties, opacity, securityOne, securityTwo);
                 CopyPortrait(securityOne, securityOneDisplay, securityOneProperties, opacity, portrait, securityTwo);
                 CopyPortrait(securityTwo, securityTwoDisplay, securityTwoProperties, opacity, portrait, securityOne);
+                bool drawn = DrawShortCounter(opacity);
                 glassDisplay.color = new Color(1f, 1f, 1f, opacity);
-                glassDisplay.enabled = true;
+                glassDisplay.enabled = showOverlay || !drawn; // never leave the strip unmarked
                 warned = false;
             }
             catch (Exception error)
@@ -177,10 +220,10 @@ namespace GlassCounterPortrait
             portraitDisplay = NewRenderer("counter_portrait", 1, gameLayer, SpriteMaskInteraction.VisibleInsideMask);
             securityOneDisplay = NewRenderer("counter_security_one", 1, gameLayer, SpriteMaskInteraction.VisibleInsideMask);
             securityTwoDisplay = NewRenderer("counter_security_two", 1, gameLayer, SpriteMaskInteraction.VisibleInsideMask);
+            counterDisplay = NewRenderer("counter_short", 4, gameLayer, SpriteMaskInteraction.VisibleInsideMask);
             glassDisplay = NewRenderer("counter_glass", GlassOrder, gameLayer, SpriteMaskInteraction.None);
             glassTexture = NewTexture(GlassWidth, GlassHeight, "counter_glass");
-            glassTexture.SetPixels32(CreateGlassPixels());
-            glassTexture.Apply(false, true);
+            PaintOverlay();
             glassSprite = NewSprite(glassTexture, "counter_glass");
             glassDisplay.sprite = glassSprite;
             glassDisplay.transform.localPosition = CanvasCenter(GlassLeft, GlassTop, GlassWidth, GlassHeight);
@@ -234,24 +277,18 @@ namespace GlassCounterPortrait
                 (270f - top - height * .5f) / 100f, 0f);
         }
 
-        private static Color32[] CreateGlassPixels()
+        // Modified from SunnyJ's original: a flat, soft-edged colour strip instead of glass.
+        private static Color32[] CreateGlassPixels(Color32 tint, float fade)
         {
             var pixels = new Color32[GlassWidth * GlassHeight];
-            for (int y = 0; y < GlassHeight; y++)
-                for (int x = 0; x < GlassWidth; x++)
-                {
-                    Color32 color = new Color32(91, 119, 113, 36);
-                    // Only the top edge is exposed. The glass sits in the metal base.
-                    if (y == GlassHeight - 1) color = new Color32(159, 172, 153, 196);
-                    else if (y == GlassHeight - 2) color = new Color32(116, 143, 131, 136);
-                    else
-                    {
-                        int diagonal = GlassLeft + x + (GlassTop + GlassHeight - 1 - y) * 2;
-                        if (Math.Abs(diagonal - 836) <= 5 || Math.Abs(diagonal - 1030) <= 2)
-                            color = new Color32(174, 185, 169, 64);
-                    }
-                    pixels[y * GlassWidth + x] = color;
-                }
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                int x = i % GlassWidth, y = i / GlassWidth;
+                float dx = Mathf.Max(0f, fade - Mathf.Min(x, GlassWidth - 1 - x));
+                float dy = Mathf.Max(0f, fade - Mathf.Min(y, GlassHeight - 1 - y));
+                float t = fade <= 0f ? 1f : Mathf.Clamp01(1f - Mathf.Sqrt(dx * dx + dy * dy) / fade);
+                pixels[i] = new Color32(tint.r, tint.g, tint.b, (byte)(tint.a * t * t * (3f - 2f * t)));
+            }
             return pixels;
         }
 
@@ -326,7 +363,7 @@ namespace GlassCounterPortrait
             root = null;
             sortingGroup = null;
             forced = false;
-            floorDisplay = portraitDisplay = securityOneDisplay = securityTwoDisplay = glassDisplay = null;
+            floorDisplay = portraitDisplay = securityOneDisplay = securityTwoDisplay = glassDisplay = counterDisplay = nativeCounter = null;
             anchor = null;
             sceneHandle = -1;
             maskSprite = glassSprite = null;

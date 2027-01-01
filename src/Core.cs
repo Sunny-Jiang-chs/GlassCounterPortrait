@@ -3,6 +3,10 @@ using UnityEngine;
 
 namespace GlassCounterPortrait
 {
+    public enum OverlayColour { Pale, Teal, Amber, Custom }
+
+    public enum CounterStyle { Both, ShortCounter, SoftOverlay }
+
     public sealed class Core : IMod
     {
         public const string Id = "glass_counter_portrait";
@@ -12,6 +16,28 @@ namespace GlassCounterPortrait
         private static ConfigEntry<int> automaticScalePercent;
         private static ConfigEntry<int> automaticOffsetXPercent;
         private static ConfigEntry<int> automaticOffsetYPercent;
+        private static ConfigEntry<CounterStyle> counterStyle;
+        private static ConfigEntry<float> counterHeight;
+        internal static bool ShowOverlay { get { return counterStyle == null || counterStyle.Value != CounterStyle.ShortCounter; } }
+        internal static float ShortCounterHeight { get { return counterStyle == null || counterStyle.Value == CounterStyle.SoftOverlay ? 0f : counterHeight.Value / 100f; } }
+        private static ConfigEntry<OverlayColour> overlayColour;
+        private static ConfigEntry<int> overlayOpacity, overlaySoftness, overlayRed, overlayGreen, overlayBlue;
+        internal static float OverlaySoftness { get { return overlaySoftness == null ? 12f : overlaySoftness.Value; } }
+        internal static Color32 OverlayTint
+        {
+            get
+            {
+                if (overlayColour == null) return new Color32(225, 225, 240, 75);
+                byte alpha = (byte)(overlayOpacity.Value * 255 / 100);
+                switch (overlayColour.Value)
+                {
+                    case OverlayColour.Teal: return new Color32(110, 200, 190, alpha);
+                    case OverlayColour.Amber: return new Color32(240, 190, 110, alpha);
+                    case OverlayColour.Custom: return new Color32((byte)overlayRed.Value, (byte)overlayGreen.Value, (byte)overlayBlue.Value, alpha);
+                    default: return new Color32(225, 225, 240, alpha);
+                }
+            }
+        }
         internal static bool ForceCompatibility { get { return forceCompatibility != null && forceCompatibility.Value; } }
         internal static bool ModAdjustmentsEnabled { get { return performanceMode == null || !performanceMode.Value; } }
         internal static float AutomaticScale { get { return automaticScalePercent == null ? 1.4f : Mathf.Clamp(automaticScalePercent.Value, 35, 400) / 100f; } }
@@ -23,6 +49,20 @@ namespace GlassCounterPortrait
         {
             log = new ModLog(manifest);
             ModConfig config = ModHelper.GetConfig(manifest.ID);
+            counterStyle = config.DefineEnum("counter_style", CounterStyle.Both, "柜台样式", () => "样式",
+                () => "ShortCounter：压低的原版柜台。SoftOverlay：柔和色带。Both：矮柜台加色带。");
+            counterHeight = config.Define("counter_height", 25f, "柜台样式", () => "矮柜台高度", 5f, 100f,
+                () => "相对原版柜台的高度。50为一半，25为四分之一。SoftOverlay样式不使用此项。");
+            const string overlay = "柔和色带";
+            overlayColour = config.DefineEnum("overlay_colour", OverlayColour.Pale, overlay, () => "颜色",
+                () => "选择预设颜色，或选Custom使用下方的红、绿、蓝滑块。");
+            overlayOpacity = config.Define("overlay_opacity", 30, overlay, () => "强度", 0, 100,
+                () => "色带的明显程度。0为隐藏，100为不透明。仅在样式为Both或SoftOverlay时显示。");
+            overlaySoftness = config.Define("overlay_softness", 12, overlay, () => "边缘柔和度", 0, 23,
+                () => "边缘渐变的宽度，单位为游戏像素。0为清晰边缘。");
+            overlayRed = config.Define("overlay_red", 225, overlay, () => "自定义红", 0, 255, () => "仅在颜色为Custom时使用。");
+            overlayGreen = config.Define("overlay_green", 225, overlay, () => "自定义绿", 0, 255, () => "仅在颜色为Custom时使用。");
+            overlayBlue = config.Define("overlay_blue", 240, overlay, () => "自定义蓝", 0, 255, () => "仅在颜色为Custom时使用。");
             automaticScalePercent = config.Define("auto_scale_percent", 140, "自动适配",
                 () => "自动适配倍率（%）", 35, 400,
                 () => "未单独调整或明确恢复自动适配的立绘使用此倍率。默认140%，可改为125%等；应用后立即生效。", false);

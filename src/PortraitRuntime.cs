@@ -154,6 +154,8 @@ namespace GlassCounterPortrait
                 Tick();
                 // Compose only after this frame's fitting, pointer edits and
                 // visibility cleanup have settled, including Tick's early exits.
+                glass?.SetOverlay(Core.OverlayTint, Core.OverlaySoftness);
+                glass?.SetStyle(Core.ShowOverlay, Core.ShortCounterHeight);
                 glass?.Apply(floor?.Display, display, securityOne.display, securityTwo.display,
                     Core.ForceCompatibility);
             }

@@ -25,6 +25,12 @@ namespace GlassCounterPortrait
             Bind(__result, "auto_scale_percent", "自动适配倍率", false, refreshers);
             Bind(__result, "auto_offset_x_percent", "水平位置修正", true, refreshers);
             Bind(__result, "auto_offset_y_percent", "垂直位置修正", true, refreshers);
+            Bind(__result, "counter_height", "矮柜台高度", false, refreshers, step: 2.5f);
+            Bind(__result, "overlay_opacity", "强度", false, refreshers, note: () => Core.ShowOverlay ? "" : "（ShortCounter样式下隐藏）");
+            Bind(__result, "overlay_softness", "边缘柔和度", false, refreshers, " px");
+            Bind(__result, "overlay_red", "自定义红", false, refreshers, "");
+            Bind(__result, "overlay_green", "自定义绿", false, refreshers, "");
+            Bind(__result, "overlay_blue", "自定义蓝", false, refreshers, "");
             Action refreshAll = () =>
             {
                 foreach (Action refresh in refreshers) refresh();
@@ -69,7 +75,7 @@ namespace GlassCounterPortrait
         }
 
         private static void Bind(CustomUIWindow window, string key, string caption, bool signed,
-            List<Action> refreshers)
+            List<Action> refreshers, string unit = "%", float step = 0f, Func<string> note = null)
         {
             CustomUIElement slider = window.Get(key);
             CustomUIElement label = window.Get("label_" + key);
@@ -80,8 +86,10 @@ namespace GlassCounterPortrait
             Action refresh = () =>
             {
                 if (!window.IsAlive || !slider.IsAlive || !label.IsAlive) return;
-                string value = slider.GetFloat().ToString(signed ? "+0;-0;0" : "0", CultureInfo.InvariantCulture);
-                label.SetText(caption + "：" + value + "%" + tooltip);
+                // Snap to the nearest step, so neat values are easy to hit with the mouse.
+                if (step > 0f) slider.SetFloat((float)Math.Round(slider.GetFloat() / step) * step);
+                string value = slider.GetFloat().ToString(signed ? "+0;-0;0" : "0.#", CultureInfo.InvariantCulture);
+                label.SetText(caption + "：" + value + unit + (note == null ? "" : note()) + tooltip);
             };
             // Read the pending widget value; committing the configuration remains
             // the responsibility of the official Apply button.

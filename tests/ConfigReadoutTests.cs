@@ -17,8 +17,24 @@ internal static class ConfigReadoutTests
         ReopeningBindsTheNewWindowOnlyOnce();
         DeadWindowsAndWidgetsDoNotReceiveUpdates();
         MissingWidgetsDoNotPreventOtherReadouts();
-        ResetAllButtonUsesTheRuntimeAndReportsPersistence();
+        ResetAllButtonUsesTheRuntimeAndReportsPersistence(); HeightSnaps();
         Console.WriteLine("PASS: " + assertions + " official configuration readout assertions (actual AutomaticConfigReadout.cs).");
+    }
+
+    private static void HeightSnaps()
+    {
+        var w = Window(); var h = w.Elements["counter_height"] = new CustomUIElement { Value = 25.2f };
+        w.Elements["label_counter_height"] = new CustomUIElement { Text = "Short counter height" };
+        AutomaticConfigReadout.Postfix(OurMod(), w);
+        Check(h.Value == 25f && Label(w, "counter_height") == "矮柜台高度：25%", "saved 25.2 opens as 25");
+        foreach (var p in new[] { (25.8f, 25f), (12.1f, 12.5f), (49f, 50f), (5f, 5f), (100f, 100f), (5.9f, 5f) })
+        { h.SetFloat(p.Item1, true); Check(h.Value == p.Item2, p.Item1 + " snaps, got " + h.Value); }
+        var o = Window(); var st = o.Elements["overlay_opacity"] = new CustomUIElement { Value = 2f }; o.Elements["label_overlay_opacity"] = new CustomUIElement { Text = "Strength" };
+        Core.ShowOverlay = false; AutomaticConfigReadout.Postfix(OurMod(), o);
+        Check(Label(o, "overlay_opacity") == "强度：2%（ShortCounter样式下隐藏）", "hidden strip is explained");
+        Core.ShowOverlay = true; st.SetFloat(30, true);
+        Check(Label(o, "overlay_opacity") == "强度：30%", "strength labels");
+        w.Get(Scale).SetFloat(137, true); Check(w.Get(Scale).Value == 137, "other sliders do not snap");
     }
 
     private static LoadedMod OurMod()
