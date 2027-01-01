@@ -41,14 +41,14 @@ namespace GlassCounterPortrait
                 bool recovered = !string.IsNullOrWhiteSpace(backup) && Store.LoadJson(backup);
                 lastSaved = Store.ToJson();
                 if (recovered)
-                    warn("立绘配置缺失或损坏，已读取上次备份。");
+                    warn("Portrait settings were missing or damaged, so the last backup was loaded.");
                 else if (text != null || backup != null)
-                    warn("立绘配置无法读取，本次使用默认值；原文件会保留。");
+                    warn("Portrait settings could not be read. Using defaults this time; the original file is kept.");
             }
             catch (Exception e)
             {
                 readFailed = true;
-                warn("立绘配置读取失败，本次调整仅临时生效，避免覆盖原文件：" + e.Message);
+                warn("Reading portrait settings failed. Adjustments are temporary this time so the original file isn't overwritten: " + e.Message);
             }
         }
 
@@ -90,7 +90,7 @@ namespace GlassCounterPortrait
             }
             catch (Exception e)
             {
-                warn("立绘配置暂未保存，将稍后重试：" + e.Message);
+                warn("Portrait settings not saved yet, will retry: " + e.Message);
                 return false;
             }
         }

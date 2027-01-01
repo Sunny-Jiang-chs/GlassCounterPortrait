@@ -21,18 +21,18 @@ namespace GlassCounterPortrait
             if (CustomUIManager.Instance == null) return false;
             panelHeight = Core.ModAdjustmentsEnabled ? ModControlsHeight : SingleImageHeight;
             // Official machinery widgets use the game's pixel border and palette.
-            var builder = CustomUIManager.Instance.CreateWindow(Core.Id + ".controls", "立绘调整",
+            var builder = CustomUIManager.Instance.CreateWindow(Core.Id + ".controls", "Adjust portrait",
                 CustomUIManager.LAYER_OVERLAY, null, CustomUIManager.Style.Machinery)
                 .SetSize(PanelWidth, panelHeight).SetDraggable(true)
-                .AddLabel("滚轮：缩放\n左键拖动：移动\n右键：退出", "help")
-                .AddLabel("当前：—", "scale")
-                .AddLabel("立绘来源：识别中", "mod")
-                .AddButton("恢复自动适配", reset, "reset")
-                .WithTooltip("仅这张图恢复设置中的自动适配倍率和位置，覆盖之前的单图或整包调整。")
-                .AddButton("原图大小", originalSize, "original")
-                .WithTooltip("仅这张图使用100%，自动接到柜台后方并记住选择。")
-                .AddButton("应用于此模组全部立绘", applyToMod, "applyMod")
-                .WithTooltip("将当前倍率和位置应用到这个立绘包的全部图片，覆盖该包以前的单独调整；之后出现的图片也沿用。其他模组不受影响。");
+                .AddLabel("Scroll: zoom\nLeft-drag: move\nRight-click: exit", "help")
+                .AddLabel("Zoom: -", "scale")
+                .AddLabel("From: checking...", "mod")
+                .AddButton("Back to automatic", reset, "reset")
+                .WithTooltip("Only this portrait goes back to the automatic zoom and position from the settings, replacing any earlier adjustment.")
+                .AddButton("Original size", originalSize, "original")
+                .WithTooltip("Only this portrait is shown at 100% in its original position, and the choice is remembered.")
+                .AddButton("Apply to whole mod", applyToMod, "applyMod")
+                .WithTooltip("Uses the current zoom and position for every portrait from this mod, including ones you haven't seen yet. Replaces earlier adjustments to that mod's portraits. Other mods are not affected.");
             window = builder.Show();
             if (window.frame != null && window.frame.closeButton != null)
                 window.frame.closeButton.gameObject.SetActive(false);
@@ -94,7 +94,7 @@ namespace GlassCounterPortrait
 
         public void SetScale(float scale)
         {
-            if (IsAlive) scaleLabel.SetText("当前：" + Mathf.RoundToInt(scale * 100f) + "%");
+            if (IsAlive) scaleLabel.SetText("Zoom: " + Mathf.RoundToInt(scale * 100f) + "%");
         }
 
         public void SetModControlsVisible(bool visible)
@@ -112,25 +112,25 @@ namespace GlassCounterPortrait
         {
             if (!IsAlive) return;
             applyModButton.SetInteractable(!pending && !string.IsNullOrEmpty(modName));
-            modLabel.SetText(pending ? "立绘来源：识别中\n仍可单独调整当前图片" :
-                string.IsNullOrEmpty(modName) ? "无法确认立绘来源\n仍可单独调整当前图片" :
-                "立绘来源：" + ShortName(modName) + "\n整包应用会覆盖该包旧调整");
+            modLabel.SetText(pending ? "From: checking...\nYou can still adjust it" :
+                string.IsNullOrEmpty(modName) ? "From: unknown mod\nYou can still adjust it" :
+                "From: " + ShortName(modName) + "\nReplaces older tweaks");
         }
 
         public void ShowModApplied(string modName)
         {
-            if (IsAlive) modLabel.SetText("已应用：" + ShortName(modName) + "\n全部立绘使用当前倍率和位置");
+            if (IsAlive) modLabel.SetText("Applied: " + ShortName(modName) + "\nAll portraits updated");
         }
 
         public void ShowModUnavailable()
         {
-            if (IsAlive) modLabel.SetText("来源或自动适配尚未确定\n整包未更改，请确认后重试");
+            if (IsAlive) modLabel.SetText("Not identified yet\nNothing changed");
         }
 
         private static string ShortName(string name)
         {
-            if (string.IsNullOrEmpty(name)) return "未知";
-            name = name.Replace('<', '〈').Replace('>', '〉').Replace('\n', ' ').Replace('\r', ' ');
+            if (string.IsNullOrEmpty(name)) return "Unknown";
+            name = name.Replace('<', '(').Replace('>', ')').Replace('\n', ' ').Replace('\r', ' ');
             return name.Length > 14 ? name.Substring(0, 14) + "…" : name;
         }
 

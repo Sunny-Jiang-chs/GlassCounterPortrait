@@ -129,7 +129,7 @@ namespace GlassCounterPortrait
             {
                 Release();
                 retryAfter = Time.unscaledTime + 1f;
-                if (!warned) { warned = true; warn?.Invoke("柜台前景暂未就绪：" + error.Message); }
+                if (!warned) { warned = true; warn?.Invoke("Counter display not ready yet: " + error.Message); }
             }
         }
 
@@ -187,7 +187,7 @@ namespace GlassCounterPortrait
         private void Mount(int gameLayer)
         {
             Shader shader = Shader.Find("Sprites/Default");
-            if (shader == null) throw new InvalidOperationException("Sprite 显示材质尚未就绪。");
+            if (shader == null) throw new InvalidOperationException("The sprite material is not ready yet.");
             material = new Material(shader) { name = "glass_counter_portrait.foreground_material", hideFlags = HideFlags.DontSave };
             root = NewChild("glass_counter_portrait.counter_foreground", anchor, gameLayer);
             root.transform.localPosition = new Vector3(0f, 0f, ForegroundDepth);
@@ -314,7 +314,7 @@ namespace GlassCounterPortrait
             Vector3 worldScale = source.transform.lossyScale;
             Vector3 parentScale = root.transform.lossyScale;
             if (Mathf.Abs(parentScale.x) < .0001f || Mathf.Abs(parentScale.y) < .0001f || Mathf.Abs(parentScale.z) < .0001f)
-                throw new InvalidOperationException("柜台前景锚点缩放无效。");
+                throw new InvalidOperationException("The counter display's anchor has an invalid scale.");
             target.transform.localScale = new Vector3(worldScale.x / parentScale.x,
                 worldScale.y / parentScale.y, worldScale.z / parentScale.z);
             BindTexture(target, source.sprite, properties);
