@@ -30,10 +30,11 @@ internal static class ConfigReadoutTests
         foreach (var p in new[] { (25.8f, 25f), (12.1f, 12.5f), (49f, 50f), (5f, 5f), (100f, 100f), (5.9f, 5f) })
         { h.SetFloat(p.Item1, true); Check(h.Value == p.Item2, p.Item1 + " snaps, got " + h.Value); }
         var o = Window(); var st = o.Elements["overlay_opacity"] = new CustomUIElement { Value = 2f }; o.Elements["label_overlay_opacity"] = new CustomUIElement { Text = "Strength" };
+        var ln = o.Elements["outline_opacity"] = new CustomUIElement { Value = 100f }; o.Elements["label_outline_opacity"] = new CustomUIElement { Text = "x" };
         Core.ShowOverlay = false; AutomaticConfigReadout.Postfix(OurMod(), o);
         Check(Label(o, "overlay_opacity") == "强度：2%（ShortCounter样式下隐藏）", "hidden strip is explained");
-        Core.ShowOverlay = true; st.SetFloat(30, true);
-        Check(Label(o, "overlay_opacity") == "强度：30%", "strength labels");
+        Core.ShowOverlay = true; st.SetFloat(30, true); ln.SetFloat(40, true);
+        Check(Label(o, "overlay_opacity") == "强度：30%" && Label(o, "outline_opacity") == "虚线强度：40%", "strength labels");
         w.Get(Scale).SetFloat(137, true); Check(w.Get(Scale).Value == 137, "other sliders do not snap");
     }
 

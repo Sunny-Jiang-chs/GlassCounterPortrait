@@ -26,6 +26,7 @@ namespace GlassCounterPortrait
             Bind(__result, "auto_offset_x_percent", "水平位置修正", true, refreshers);
             Bind(__result, "auto_offset_y_percent", "垂直位置修正", true, refreshers);
             Bind(__result, "counter_height", "矮柜台高度", false, refreshers, step: 2.5f);
+            Bind(__result, "outline_opacity", "虚线强度", false, refreshers);
             Bind(__result, "overlay_opacity", "强度", false, refreshers, note: () => Core.ShowOverlay ? "" : "（ShortCounter样式下隐藏）");
             Bind(__result, "overlay_softness", "边缘柔和度", false, refreshers, " px");
             Bind(__result, "overlay_red", "自定义红", false, refreshers, "");

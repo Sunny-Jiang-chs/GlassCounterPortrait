@@ -18,6 +18,10 @@ namespace GlassCounterPortrait
         private static ConfigEntry<int> automaticOffsetYPercent;
         private static ConfigEntry<CounterStyle> counterStyle;
         private static ConfigEntry<float> counterHeight;
+        private static ConfigEntry<bool> itemOutline;
+        private static ConfigEntry<int> outlineOpacity;
+        internal static float OutlineStrength { get { return outlineOpacity == null ? 1f : outlineOpacity.Value / 100f; } }
+        internal static bool ShowItemOutline { get { return itemOutline == null || itemOutline.Value; } }
         internal static bool ShowOverlay { get { return counterStyle == null || counterStyle.Value != CounterStyle.ShortCounter; } }
         internal static float ShortCounterHeight { get { return counterStyle == null || counterStyle.Value == CounterStyle.SoftOverlay ? 0f : counterHeight.Value / 100f; } }
         private static ConfigEntry<OverlayColour> overlayColour;
@@ -53,6 +57,10 @@ namespace GlassCounterPortrait
                 () => "ShortCounter：压低的原版柜台。SoftOverlay：柔和色带。Both：矮柜台加色带。");
             counterHeight = config.Define("counter_height", 25f, "柜台样式", () => "矮柜台高度", 5f, 100f,
                 () => "相对原版柜台的高度。50为一半，25为四分之一。SoftOverlay样式不使用此项。");
+            itemOutline = config.Define("item_outline", true, "柜台样式", () => "虚线框",
+                () => "鼠标靠近时，在物品区域周围显示移动的虚线。使用柔和色带的颜色。");
+            outlineOpacity = config.Define("outline_opacity", 100, "柜台样式", () => "虚线强度", 0, 100,
+                () => "虚线的明显程度。0为隐藏，100为不透明。");
             const string overlay = "柔和色带";
             overlayColour = config.DefineEnum("overlay_colour", OverlayColour.Pale, overlay, () => "颜色",
                 () => "选择预设颜色，或选Custom使用下方的红、绿、蓝滑块。");
@@ -87,6 +95,7 @@ namespace GlassCounterPortrait
             Object.DontDestroyOnLoad(host);
             Runtime = host.AddComponent<PortraitRuntime>();
             Runtime.Initialize(log);
+            host.AddComponent<ItemAreaOutline>(); // removed together with host in OnDisable
             log.Log("玻璃柜台与立绘调整已启用。进入原版顾客视窗后可滚轮缩放、左键拖动。");
         }
 
