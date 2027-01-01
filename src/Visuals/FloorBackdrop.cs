@@ -98,7 +98,7 @@ namespace GlassCounterPortrait
                 if (asset.width != ArtWidth || asset.height != ArtHeight)
                 {
                     failed = true;
-                    Warn("地面补景贴图尺寸不符合 960×540 布局，已跳过补景。");
+                    Warn("The floor picture is not 960x540, so it was skipped.");
                     return;
                 }
 
@@ -117,7 +117,7 @@ namespace GlassCounterPortrait
             {
                 failed = true;
                 ReleaseArtwork();
-                Warn("地面补景未能创建，已保留原场景：" + ex.Message);
+                Warn("The floor could not be created, original scene kept: " + ex.Message);
             }
         }
 
@@ -178,7 +178,7 @@ namespace GlassCounterPortrait
                 if (!warnedScene)
                 {
                     warnedScene = true;
-                    Warn("尚未找到唯一的商店墙体位置锚点，补景将在场景就绪后重试。");
+                    Warn("Could not find the shop wall yet. The floor will retry once the scene is ready.");
                 }
                 return false;
             }
@@ -191,7 +191,7 @@ namespace GlassCounterPortrait
             // generated texture and sprite still need explicit cleanup.
             ReleaseArtwork();
             Shader shader = Shader.Find("Sprites/Default");
-            if (shader == null) throw new InvalidOperationException("标准立绘材质尚未就绪。");
+            if (shader == null) throw new InvalidOperationException("The standard sprite material is not ready yet.");
             material = new Material(shader);
             material.name = Core.Id + ".floor_material";
             material.hideFlags = HideFlags.DontSave;
@@ -227,7 +227,7 @@ namespace GlassCounterPortrait
         {
             if (warnedAsset) return;
             warnedAsset = true;
-            Warn("未找到地面补景 Textures/customer_floor.png，请完整替换模组文件夹；小柜台前景暂不显示，立绘调整仍可使用。");
+            Warn("Textures/customer_floor.png is missing. Replace the whole mod folder. The counter display is hidden for now, but portrait adjustment still works.");
         }
 
         private void Warn(string message) { warn?.Invoke(message); }

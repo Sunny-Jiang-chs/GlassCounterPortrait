@@ -154,6 +154,8 @@ namespace GlassCounterPortrait
                 Tick();
                 // Compose only after this frame's fitting, pointer edits and
                 // visibility cleanup have settled, including Tick's early exits.
+                glass?.SetOverlay(Core.OverlayTint, Core.OverlaySoftness);
+                glass?.SetStyle(Core.ShowOverlay, Core.ShortCounterHeight);
                 glass?.Apply(floor?.Display, display, securityOne.display, securityTwo.display,
                     Core.ForceCompatibility);
             }
@@ -164,7 +166,7 @@ namespace GlassCounterPortrait
                 // The glass remains independent of portrait editing. Clear a
                 // failed portrait immediately instead of retaining its last frame.
                 glass?.Apply(floor?.Display, null, null, null, Core.ForceCompatibility);
-                log.Error("立绘调整已恢复原版操作，避免影响交易：" + e);
+                log.Error("Portrait adjustment went back to the game's own controls so trading is not affected: " + e);
             }
         }
 
@@ -341,7 +343,7 @@ namespace GlassCounterPortrait
                 if (!ReferenceEquals(warnedExtension, provider))
                 {
                     warnedExtension = provider;
-                    log.Warning("立绘扩展暂未就绪，已恢复基础显示：" + ex.Message);
+                    log.Warning("Portrait extension not ready, using the basic display: " + ex.Message);
                 }
             }
             provider = null;
@@ -408,7 +410,7 @@ namespace GlassCounterPortrait
                 if (!warnedImageIdentity)
                 {
                     warnedImageIdentity = true;
-                    log.Warning("当前立绘无法生成保存标识，本次显示仍可调整，但单图调整暂不保存：" + error.Message);
+                    log.Warning("This portrait can't be identified for saving. It can still be adjusted for now, but the change won't be saved: " + error.Message);
                 }
                 return null;
             }
@@ -432,7 +434,7 @@ namespace GlassCounterPortrait
             store.magnifyBreathAmplitudeX = 0f;
             store.magnifyBreathAmplitudeY = 0f;
             toolbar = new PortraitToolbar();
-            if (!toolbar.Create(ResetCurrent, UseOriginalSize, ApplyToMod)) throw new InvalidOperationException("原版控件尚未就绪。");
+            if (!toolbar.Create(ResetCurrent, UseOriginalSize, ApplyToMod)) throw new InvalidOperationException("The game's UI controls are not ready yet.");
             toolbar.SetModControlsVisible(modAdjustmentsEnabled);
             RefreshPortraitOwnerIfDue();
             if (store.zoomUI != null)
@@ -719,7 +721,7 @@ namespace GlassCounterPortrait
                 if (!warnedOwnerLookup)
                 {
                     warnedOwnerLookup = true;
-                    log.Warning("当前立绘来源暂无法识别，整包调整暂不可用；单图调整继续可用：" + error.Message);
+                    log.Warning("Can't tell which mod this portrait is from, so per-mod adjustment is unavailable. Single-portrait adjustment still works: " + error.Message);
                 }
             }
             bool changed = !string.Equals(portraitModId, owner, StringComparison.Ordinal);

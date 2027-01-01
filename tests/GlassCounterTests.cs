@@ -17,7 +17,7 @@ internal static class GlassCounterTests
         TestLateAssetsAndFailure();
         TestForcedSortingAndToggle();
         TestShutterProjectionAndTint();
-        TestUnavailableShutter();
+        TestUnavailableShutter(); TestShortCounter();
         Console.WriteLine("PASS: " + assertions + " GlassCounter foreground assertions (controlled Unity boundaries; no live stencil rendering).");
         return 0;
     }
@@ -57,24 +57,21 @@ internal static class GlassCounterTests
         Check(top.sprite.rect.width == 285 && top.sprite.rect.height == 46 &&
             Near(top.transform.localPosition.x, .005f) && Near(top.transform.localPosition.y, .37f),
             "fixed glass retains native counter shape x338..622 y210..255");
-        Check(top.sprite.texture.Pixels.All(p => p.a > 0 && p.a < 255), "glass contains only translucent authored pixels");
-        Texture2D pane = top.sprite.texture;
-        int midRow = (pane.height / 2) * pane.width;
-        Color32 tint = pane.Pixels[midRow + pane.width / 2];
-        Check(pane.Pixels[midRow].Equals(tint) && pane.Pixels[midRow + pane.width - 1].Equals(tint),
-            "glass tint reaches both sides without vertical highlights");
-        Check(Enumerable.Range(0, 4).All(y => pane.Pixels[y * pane.width + pane.width / 2].Equals(tint)),
-            "glass meets the metal base without a separate bottom rim");
-        Check(pane.Pixels[(pane.height - 1) * pane.width].a > tint.a &&
-            pane.Pixels[(pane.height - 2) * pane.width].a > tint.a,
-            "the exposed top edge retains both highlight rows");
-        Check(bottom.sharedMaterial != floor.sharedMaterial && bottom.sharedMaterial == person.sharedMaterial &&
-            person.sharedMaterial == top.sharedMaterial && top.sharedMaterial.shader.name == "Sprites/Default",
+        var tex = top.sprite.texture; var px = tex.Pixels; int mid = 285 * 23 + 142, up = tex.Uploads;
+        Check(px.All(p => p.a <= 75 && p.r == 225 && p.b == 240) && px[0].a == 0 && px[mid].a == 75, "default overlay");
+        glass.SetOverlay(new Color32(225, 225, 240, 75), 12f); Check(tex.Uploads == up, "unchanged settings do not repaint");
+        glass.SetOverlay(new Color32(10, 20, 30, 200), 0f); px = tex.Pixels;
+        Check(tex.Uploads == up + 1 && px.All(p => p.r == 10 && p.g == 20 && p.b == 30 && p.a == 200), "live colour, strength and crisp edge");
+        glass.SetOverlay(new Color32(10, 20, 30, 0), 23f); Check(tex.Pixels.All(p => p.a == 0), "strength 0 hides it");
+        glass.SetOverlay(new Color32(10, 20, 30, 100), 23f); px = tex.Pixels; Check(px[0].a == 0 && px[mid].a > 90, "widest softness still peaks mid-strip");
+        Check(bottom.sharedMaterial != floor.sharedMaterial && person.sharedMaterial == portrait.sharedMaterial &&
+            bottom.sharedMaterial == top.sharedMaterial && top.sharedMaterial.shader.name == "Sprites/Default",
             "all private layers use one owned default sprite material");
         Check(external.sprite == externalSprite && external.sharedMaterial == externalMaterial && !external.forceRenderingOff &&
             external.enabled && external.sortingOrder == 7 && external.color.Equals(new Color(.4f, .5f, .6f, .7f)),
             "unrelated native/skin counter state remains untouched");
-        Check(SpriteRenderer.PropertyReads == 0, "foreground never reads any source property block");
+        Check(SpriteRenderer.PropertyReads == 1, "only the portrait's own effects are read"); var fx = new MaterialPropertyBlock(); portrait.GetPropertyBlock(fx); fx.SetFloat(777, .6f); portrait.SetPropertyBlock(fx); glass.Apply(floor, portrait); person.GetPropertyBlock(fx); Check(Near(fx.GetFloat(777), .6f) && fx.GetTexture(Shader.PropertyToID("_MainTex")) == portrait.sprite.texture, "silhouette blend follows the customer");
+        fx.SetFloat(777, 0f); portrait.SetPropertyBlock(fx); glass.Apply(floor, portrait); person.GetPropertyBlock(fx); Check(Near(fx.GetFloat(777), 0f), "blend clears again"); glass.Apply(floor, portrait);
         Sprite fixedGlass = top.sprite;
         int objectCount = GameObject.All.Count;
         for (int i = 0; i < 20; i++)
@@ -220,6 +217,29 @@ internal static class GlassCounterTests
         CheckMaskedLayers(customerCopy);
         glass.Dispose();
     }
+
+    private static void TestShortCounter()
+    {
+        GameObject.All.Clear();
+        var store = new GameObject("store"); var wall = new GameObject("wall"); wall.transform.SetParent(store.transform, false);
+        var floor = Source("our-floor", 960, 540); floor.transform.SetParent(wall.transform, false);
+        var native = Source("front_counter", 960, 540);
+        var glass = new GlassCounter(); glass.SetStyle(false, .5f); glass.Apply(floor, null);
+        SpriteRenderer shorty = Child("counter_short"), top = Child("counter_glass");
+        Check(!shorty.enabled && top.enabled, "missing counter falls back to the overlay");
+        native.transform.SetParent(store.transform, false); glass.Apply(floor, null);
+        Func<float, float> y = v => shorty.transform.position.y + v * shorty.transform.lossyScale.y;
+        Check(shorty.enabled && !top.enabled && shorty.sprite == native.sprite, "short counter alone");
+        Check(Near(y(.14f), .14f) && Near(y(.60f), .37f), "bottom edge fixed, height halved");
+        for (int i = 0; i < 3; i++) glass.Apply(floor, null);
+        Check(Near(y(.14f), .14f) && Near(y(.60f), .37f), "repeated frames do not drift");
+        CheckOrder(shorty, top);
+        glass.SetStyle(true, 1f); glass.Apply(floor, null); Check(shorty.enabled && top.enabled && Near(y(.60f), .60f), "both, full height");
+        glass.SetStyle(true, .125f); glass.Apply(floor, null); Check(Near(y(.14f), .14f) && Near(y(.60f), .1975f), "one eighth height"); glass.SetStyle(true, 0f); glass.Apply(floor, null); Check(!shorty.enabled && top.enabled, "overlay alone");
+        Check(native.enabled && Near(native.transform.localScale.y, 1f), "original counter untouched"); glass.Dispose();
+    }
+    private static void CheckOrder(SpriteRenderer s, SpriteRenderer top)
+    { Check(s.sortingOrder == 4 && top.sortingOrder == 5 && s.maskInteraction == SpriteMaskInteraction.VisibleInsideMask, "portrait < counter < overlay"); }
 
     private static void CheckMaskedLayers(params SpriteRenderer[] portraits)
     {

@@ -221,7 +221,7 @@ namespace GlassCounterPortrait
         public const string Id="glass_counter_portrait";
         public const bool IncludeLargeCounter=false;
         public static bool ForceCompatibility;
-        public static bool PerformanceMode;
+        public static bool PerformanceMode; public static int OverlayTint; public static bool ShowOverlay; public static float ShortCounterHeight; public static float OverlaySoftness;
         public static bool ModAdjustmentsEnabled => !PerformanceMode;
         public static float AutomaticScale=1.4f, AutomaticOffsetX, AutomaticOffsetY;
     }
@@ -309,7 +309,7 @@ namespace GlassCounterPortrait
         public UnityEngine.Sprite LastPortraitSprite;
         public UnityEngine.Vector3 LastPortraitPosition, LastPortraitScale;
         public Action OnApply;
-        public GlassCounter(Action<string> warn){}
+        public GlassCounter(Action<string> warn){} public void SetOverlay(int t,float f){} public void SetStyle(bool o,float h){}
         public void Apply(UnityEngine.SpriteRenderer floor, UnityEngine.SpriteRenderer portrait, bool forceCompatibility=false)
         {
             Apply(floor, portrait, null, null, forceCompatibility);

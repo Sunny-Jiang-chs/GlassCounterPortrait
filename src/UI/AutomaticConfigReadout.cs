@@ -22,9 +22,16 @@ namespace GlassCounterPortrait
             boundWindows.Add(__result, new object());
 
             var refreshers = new List<Action>();
-            Bind(__result, "auto_scale_percent", "自动适配倍率", false, refreshers);
-            Bind(__result, "auto_offset_x_percent", "水平位置修正", true, refreshers);
-            Bind(__result, "auto_offset_y_percent", "垂直位置修正", true, refreshers);
+            Bind(__result, "auto_scale_percent", "Automatic zoom", false, refreshers);
+            Bind(__result, "auto_offset_x_percent", "Horizontal shift", true, refreshers);
+            Bind(__result, "auto_offset_y_percent", "Vertical shift", true, refreshers);
+            Bind(__result, "counter_height", "Short counter height", false, refreshers, step: 2.5f);
+            Bind(__result, "outline_opacity", "Dotted line strength", false, refreshers);
+            Bind(__result, "overlay_opacity", "Strength", false, refreshers, note: () => Core.ShowOverlay ? "" : " (hidden by ShortCounter style)");
+            Bind(__result, "overlay_softness", "Edge softness", false, refreshers, " px");
+            Bind(__result, "overlay_red", "Custom red", false, refreshers, "");
+            Bind(__result, "overlay_green", "Custom green", false, refreshers, "");
+            Bind(__result, "overlay_blue", "Custom blue", false, refreshers, "");
             Action refreshAll = () =>
             {
                 foreach (Action refresh in refreshers) refresh();
@@ -51,25 +58,25 @@ namespace GlassCounterPortrait
                 if (!confirming)
                 {
                     confirming = true;
-                    status.SetText("将清除所有存档共用的立绘调整。再点一次确认，关闭窗口取消。");
+                    status.SetText("This clears every portrait adjustment, for all saves. Click again to confirm, or close the window to cancel.");
                     return;
                 }
                 confirming = false;
                 bool saved = Core.Runtime != null
                     ? Core.Runtime.ResetAllPortraitAdjustments()
                     : ProfilePersistence.ResetAllOnDisk(message => Debug.LogWarning("[" + Core.Id + "] " + message));
-                status.SetText(saved ? "所有立绘已恢复自动适配。" : "立绘调整未能保存。请查看日志后重试。");
+                status.SetText(saved ? "All portraits are back to automatic." : "Portrait adjustments could not be saved. Check the log and try again.");
             };
 
             var builder = new CustomUIBuilder(manager, window);
             builder.AddSeparator()
-                .AddButton("重置所有调整过的立绘至自动", reset, "reset_all_portraits")
+                .AddButton("Reset all adjusted portraits to automatic", reset, "reset_all_portraits")
                 .AddLabel("", statusId);
             status = window.Get(statusId);
         }
 
         private static void Bind(CustomUIWindow window, string key, string caption, bool signed,
-            List<Action> refreshers)
+            List<Action> refreshers, string unit = "%", float step = 0f, Func<string> note = null)
         {
             CustomUIElement slider = window.Get(key);
             CustomUIElement label = window.Get("label_" + key);
@@ -80,8 +87,10 @@ namespace GlassCounterPortrait
             Action refresh = () =>
             {
                 if (!window.IsAlive || !slider.IsAlive || !label.IsAlive) return;
-                string value = slider.GetFloat().ToString(signed ? "+0;-0;0" : "0", CultureInfo.InvariantCulture);
-                label.SetText(caption + "：" + value + "%" + tooltip);
+                // Snap to the nearest step, so neat values are easy to hit with the mouse.
+                if (step > 0f) slider.SetFloat((float)Math.Round(slider.GetFloat() / step) * step);
+                string value = slider.GetFloat().ToString(signed ? "+0;-0;0" : "0.#", CultureInfo.InvariantCulture);
+                label.SetText(caption + ": " + value + unit + (note == null ? "" : note()) + tooltip);
             };
             // Read the pending widget value; committing the configuration remains
             // the responsibility of the official Apply button.

@@ -585,7 +585,7 @@ namespace GlassCounterPortrait
                 // Crop their own UV envelope and include UV/mesh identity instead
                 // of collapsing every portrait in the atlas into one profile.
                 Vector2[] uvs = sprite.uv;
-                if (uvs.Length == 0) throw new InvalidOperationException("立绘缺少可识别的纹理区域。");
+                if (uvs.Length == 0) throw new InvalidOperationException("The portrait has no recognisable texture area.");
                 float minX = 1f, minY = 1f, maxX = 0f, maxY = 0f;
                 var identity = new StringBuilder();
                 foreach (Vector2 uv in uvs)

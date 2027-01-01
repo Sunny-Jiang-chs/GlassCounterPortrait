@@ -15,7 +15,7 @@ namespace GlassCounterPortrait
     internal static class Core
     {
         public const string Id = "glass_counter_portrait";
-        public static PortraitRuntime Runtime;
+        public static PortraitRuntime Runtime; public static bool ShowOverlay = true;
     }
 
     internal sealed class PortraitRuntime
