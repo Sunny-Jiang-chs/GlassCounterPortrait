@@ -255,7 +255,8 @@ namespace GlassCounterPortrait
             return pixels;
         }
 
-        private void CopyDisplay(SpriteRenderer source, SpriteRenderer target, MaterialPropertyBlock properties, float opacity)
+        private void CopyDisplay(SpriteRenderer source, SpriteRenderer target, MaterialPropertyBlock properties, float opacity,
+            bool copyEffects = false)
         {
             target.sprite = source.sprite;
             Color tint = source.color;
@@ -264,8 +265,13 @@ namespace GlassCounterPortrait
             target.flipX = source.flipX;
             target.flipY = source.flipY;
             target.gameObject.layer = root.layer;
-            // Read only the already-adjusted display owned by this mod. The
-            // foreground uses its own material and never copies a source MPB.
+            // Customers walk in and out as a flat silhouette, which the game draws with a
+            // special material. Reuse it, or this strip stays lighter than the rest of them.
+            if (copyEffects)
+            {
+                target.sharedMaterial = source.sharedMaterial;
+                source.GetPropertyBlock(properties);
+            }
             target.transform.position = source.transform.position;
             target.transform.rotation = source.transform.rotation;
             Vector3 worldScale = source.transform.lossyScale;
@@ -291,7 +297,7 @@ namespace GlassCounterPortrait
             if (otherA != null && otherA.sortingOrder < source.sortingOrder) order++;
             if (otherB != null && otherB.sortingOrder < source.sortingOrder) order++;
             target.sortingOrder = order;
-            CopyDisplay(source, target, properties, opacity);
+            CopyDisplay(source, target, properties, opacity, true);
         }
 
         private static void BindTexture(SpriteRenderer renderer, Sprite sprite, MaterialPropertyBlock properties)

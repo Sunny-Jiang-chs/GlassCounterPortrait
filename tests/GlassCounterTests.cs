@@ -68,13 +68,14 @@ internal static class GlassCounterTests
         Check(pane.Pixels[(pane.height - 1) * pane.width].a > tint.a &&
             pane.Pixels[(pane.height - 2) * pane.width].a > tint.a,
             "the exposed top edge retains both highlight rows");
-        Check(bottom.sharedMaterial != floor.sharedMaterial && bottom.sharedMaterial == person.sharedMaterial &&
-            person.sharedMaterial == top.sharedMaterial && top.sharedMaterial.shader.name == "Sprites/Default",
+        Check(bottom.sharedMaterial != floor.sharedMaterial && person.sharedMaterial == portrait.sharedMaterial &&
+            bottom.sharedMaterial == top.sharedMaterial && top.sharedMaterial.shader.name == "Sprites/Default",
             "all private layers use one owned default sprite material");
         Check(external.sprite == externalSprite && external.sharedMaterial == externalMaterial && !external.forceRenderingOff &&
             external.enabled && external.sortingOrder == 7 && external.color.Equals(new Color(.4f, .5f, .6f, .7f)),
             "unrelated native/skin counter state remains untouched");
-        Check(SpriteRenderer.PropertyReads == 0, "foreground never reads any source property block");
+        Check(SpriteRenderer.PropertyReads == 1, "only the portrait's own effects are read"); var fx = new MaterialPropertyBlock(); portrait.GetPropertyBlock(fx); fx.SetFloat(777, .6f); portrait.SetPropertyBlock(fx); glass.Apply(floor, portrait); person.GetPropertyBlock(fx); Check(Near(fx.GetFloat(777), .6f) && fx.GetTexture(Shader.PropertyToID("_MainTex")) == portrait.sprite.texture, "silhouette blend follows the customer");
+        fx.SetFloat(777, 0f); portrait.SetPropertyBlock(fx); glass.Apply(floor, portrait); person.GetPropertyBlock(fx); Check(Near(fx.GetFloat(777), 0f), "blend clears again"); glass.Apply(floor, portrait);
         Sprite fixedGlass = top.sprite;
         int objectCount = GameObject.All.Count;
         for (int i = 0; i < 20; i++)
